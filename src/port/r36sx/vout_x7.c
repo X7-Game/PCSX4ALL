@@ -144,6 +144,46 @@ static void native_line15(const uint16_t *src, int w, int bgr)
 	}
 }
 
+/* 15-bit line, 1:1 (hardware scaling), straight to screen line r: two pixels
+ * a word, no line buffer and no second pass. src must be 4-byte aligned (an
+ * even x0) and w even. VRAM lines are 2 KB apart and the frame is read once,
+ * so each 32-byte cache line is prefetched 128 bytes ahead; VRAM has guard
+ * room after it, so prefetching past the last line stays inside it. */
+#define LINE15_PF_WORDS 32
+static void native_line15_fb(int r, const uint16_t *src, int w, int bgr)
+{
+	const uint32_t *s = (const uint32_t *)(const void *)src;
+	volatile uint32_t *d = x7_fb + (unsigned int)r * x7_fb_pitch32;
+	const int n = w / 2;
+	int i = 0;
+
+	if (bgr) {
+		for (; i + 8 <= n; i += 8) {
+			__builtin_prefetch(s + i + LINE15_PF_WORDS);
+			uint32_t a = s[i], b = s[i + 1], c = s[i + 2], e = s[i + 3];
+			uint32_t f = s[i + 4], g = s[i + 5], h = s[i + 6], k = s[i + 7];
+			d[i] = BGR565X2(a); d[i + 1] = BGR565X2(b);
+			d[i + 2] = BGR565X2(c); d[i + 3] = BGR565X2(e);
+			d[i + 4] = BGR565X2(f); d[i + 5] = BGR565X2(g);
+			d[i + 6] = BGR565X2(h); d[i + 7] = BGR565X2(k);
+		}
+		for (; i < n; i++)
+			d[i] = BGR565X2(s[i]);
+	} else {
+		for (; i + 8 <= n; i += 8) {
+			__builtin_prefetch(s + i + LINE15_PF_WORDS);
+			uint32_t a = s[i], b = s[i + 1], c = s[i + 2], e = s[i + 3];
+			uint32_t f = s[i + 4], g = s[i + 5], h = s[i + 6], k = s[i + 7];
+			d[i] = RGB565X2(a); d[i + 1] = RGB565X2(b);
+			d[i + 2] = RGB565X2(c); d[i + 3] = RGB565X2(e);
+			d[i + 4] = RGB565X2(f); d[i + 5] = RGB565X2(g);
+			d[i + 6] = RGB565X2(h); d[i + 7] = RGB565X2(k);
+		}
+		for (; i < n; i++)
+			d[i] = RGB565X2(s[i]);
+	}
+}
+
 /* 24-bit line, 1:1 */
 static void native_line24(const uint8_t *s8, int w, int bgr)
 {
@@ -276,10 +316,19 @@ void vout_update(void)
 
 		if (sw >= 16 && sh >= 16 && sh <= oh &&
 		    x7_scale(sw, sh, X7_FB_W, oh, sharp) == 0) {
+			/* one pass, two pixels a word, unless the line starts
+			 * at an odd x or wraps around VRAM's right edge */
+			const int fast15 = !rgb24 && !(x0 & 1) &&
+					   x0 * 2 + line_bytes <= 2048;
+
 			for (r = 0; r < sh; r++) {
 				const uint8_t *s8 = vram_line(x0, y0,
 					half ? src_line(y0, 2 * r, 1) : r, line_bytes);
 
+				if (fast15) {
+					native_line15_fb(r, (const uint16_t *)(const void *)s8, sw, bgr);
+					continue;
+				}
 				if (rgb24)
 					native_line24(s8, sw, bgr);
 				else
