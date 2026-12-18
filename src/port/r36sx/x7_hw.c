@@ -310,6 +310,8 @@ void x7_present_canvas_2x(const uint16_t *canvas)
 			}
 			x7_fb_write_words(y, line, X7_FB_W / 4);
 		}
+		x7_osd_draw(1, X7_FB_W / 2, X7_FB_H / 2, 0, 0,
+			    X7_FB_W, X7_FB_H);
 		x7_present();
 		return;
 	}
@@ -331,6 +333,7 @@ void x7_present_canvas_2x(const uint16_t *canvas)
 		x7_fb_write_line(2 * y, line);
 		x7_fb_write_line(2 * y + 1, line);
 	}
+	x7_osd_draw(0, 0, 0, 0, 0, 0, 0);
 	x7_present();
 }
 
@@ -358,6 +361,567 @@ void x7_fb_text(int x, int y, const char *text)
 			}
 		}
 	}
+}
+
+/* ----------------------------------------- volume/brightness/battery pill
+ *
+ * x7-hwmon sends X7_OSD <volume|brightness> <percent> on the command
+ * channel when a level changes. The pill shown over the game and over this
+ * emulator's menu follows the one the frontend draws: a vertical bar 16 px
+ * from the right edge, 44x180, with the level filled from the bottom and a
+ * white icon near the bottom. It stays 1.5 s after the last change and
+ * fades over 200 ms. X7_OSD battery <percent> is x7-hwmon's low-battery
+ * warning in the same pill and place: filled amber (red at 10 % or below)
+ * under a battery outline, held 4 s and faded over 300 ms; a volume or
+ * brightness change replaces it. Monotonic time is used, so frame skipping
+ * does not change the timing. The shape and the icons are made once. */
+
+#define OSD_W 44
+#define OSD_H 180
+#define OSD_R 22
+#define OSD_X (X7_FB_W - 16 - OSD_W)
+#define OSD_Y ((X7_FB_H - OSD_H) / 2)
+#define OSD_ICON 24
+#define OSD_ICON_X ((OSD_W - OSD_ICON) / 2)
+#define OSD_ICON_Y (OSD_H - 16 - OSD_ICON)
+#define OSD_HOLD_MS 1500
+#define OSD_FADE_MS 200
+/* the low-battery warning stays longer: it is a warning, not a step */
+#define OSD_BATT_HOLD_MS 4000
+#define OSD_BATT_FADE_MS 300
+
+struct x7_osd_state {
+	unsigned int seq;		/* 0 until the first command */
+	int kind, percent;
+	unsigned int until;		/* monotonic ms */
+	int drawn;			/* what is on the screen now */
+	int done;			/* that command is over: one compare */
+	int drawn_alpha, drawn_kind, drawn_percent;
+};
+static struct x7_osd_state x7_osd;
+static int x7_osd_ready;
+static int16_t x7_osd_x0[OSD_H], x7_osd_x1[OSD_H];
+static uint8_t x7_osd_icon[6][OSD_ICON * OSD_ICON];
+static uint16_t x7_osd_surface, x7_osd_fill, x7_osd_white;
+static uint16_t x7_osd_amber, x7_osd_red;	/* the battery's fill */
+
+static int x7_osd_isqrt(int v)
+{
+	int r = 0;
+
+	while ((r + 1) * (r + 1) <= v)
+		r++;
+	return r;
+}
+
+static void x7_osd_px(uint8_t *m, int x, int y)
+{
+	if (x >= 0 && x < OSD_ICON && y >= 0 && y < OSD_ICON)
+		m[y * OSD_ICON + x] = 1;
+}
+
+/* a two-pixel line, enough for a 24 px glyph */
+static void x7_osd_line(uint8_t *m, int x0, int y0, int x1, int y1)
+{
+	int dx = x1 - x0, dy = y1 - y0;
+	int sx = dx < 0 ? -1 : 1, sy = dy < 0 ? -1 : 1;
+	int err, e2;
+
+	if (dx < 0)
+		dx = -dx;
+	if (dy < 0)
+		dy = -dy;
+	err = dx - dy;
+	for (;;) {
+		x7_osd_px(m, x0, y0);
+		x7_osd_px(m, x0 + 1, y0);
+		x7_osd_px(m, x0, y0 + 1);
+		if (x0 == x1 && y0 == y1)
+			break;
+		e2 = 2 * err;
+		if (e2 > -dy) {
+			err -= dy;
+			x0 += sx;
+		}
+		if (e2 < dx) {
+			err += dx;
+			y0 += sy;
+		}
+	}
+}
+
+/* the speaker: a box and a cone opening to the right */
+static void x7_osd_speaker(uint8_t *m)
+{
+	int x, y;
+
+	for (x = 2; x <= 12; x++) {
+		int y0, y1;
+
+		if (x <= 6) {
+			y0 = 9;
+			y1 = 14;
+		} else {
+			y0 = 9 - (5 * (x - 6)) / 6;
+			y1 = 14 + (5 * (x - 6)) / 6;
+		}
+		for (y = y0; y <= y1; y++)
+			x7_osd_px(m, x, y);
+	}
+}
+
+/* one sound wave as an arc to the right of the speaker */
+static void x7_osd_wave(uint8_t *m, int radius)
+{
+	int x, y, lo = (2 * radius - 1) * (2 * radius - 1);
+	int hi = (2 * radius + 1) * (2 * radius + 1);
+
+	for (y = 0; y < OSD_ICON; y++) {
+		for (x = 0; x < OSD_ICON; x++) {
+			int dx = 2 * x + 1 - 24, dy = 2 * y + 1 - 24;
+			int r2 = dx * dx + dy * dy;
+
+			if (dx > 1 && (dy < 0 ? -dy : dy) <= dx &&
+			    r2 >= lo && r2 <= hi)
+				x7_osd_px(m, x, y);
+		}
+	}
+}
+
+static void x7_osd_sun(uint8_t *m)
+{
+	static const int rays[8][4] = {
+		{ 12, 3, 12, 1 }, { 18, 6, 20, 4 }, { 21, 12, 23, 12 },
+		{ 18, 18, 20, 20 }, { 12, 21, 12, 23 }, { 6, 18, 4, 20 },
+		{ 3, 12, 1, 12 }, { 6, 6, 4, 4 }
+	};
+	int i, x, y;
+
+	for (y = 0; y < OSD_ICON; y++) {
+		for (x = 0; x < OSD_ICON; x++) {
+			int dx = 2 * x + 1 - 24, dy = 2 * y + 1 - 24;
+
+			if (dx * dx + dy * dy <= 121)
+				x7_osd_px(m, x, y);
+		}
+	}
+	for (i = 0; i < 8; i++)
+		x7_osd_line(m, rays[i][0], rays[i][1], rays[i][2], rays[i][3]);
+}
+
+/* an upright battery: a 2 px outline, hollow so the fill shows through,
+ * with its terminal on top */
+static void x7_osd_battery(uint8_t *m)
+{
+	int x, y;
+
+	for (y = 5; y <= 22; y++)
+		for (x = 6; x <= 17; x++)
+			if (y <= 6 || y >= 21 || x <= 7 || x >= 16)
+				x7_osd_px(m, x, y);
+	for (y = 2; y <= 4; y++)
+		for (x = 9; x <= 14; x++)
+			x7_osd_px(m, x, y);
+}
+
+/* how long a look stays and fades: the battery warning longer */
+static unsigned int x7_osd_hold_ms(int kind)
+{
+	return kind == 2 ? OSD_BATT_HOLD_MS : OSD_HOLD_MS;
+}
+
+static unsigned int x7_osd_fade_ms(int kind)
+{
+	return kind == 2 ? OSD_BATT_FADE_MS : OSD_FADE_MS;
+}
+
+/* the first filled row: the level from the bottom, rounded */
+static int x7_osd_fill_top(int percent)
+{
+	return OSD_H - (OSD_H * percent + 50) / 100;
+}
+
+static uint16_t x7_osd_fill_colour(int kind, int percent)
+{
+	if (kind != 2)
+		return x7_osd_fill;
+	return percent <= 10 ? x7_osd_red : x7_osd_amber;
+}
+
+/* A colour in the framebuffer's own 16-bit order: on this panel blue is in
+ * the low bits, but the emulator accepts a BGR panel too. */
+static uint16_t x7_osd_colour(int r, int g, int b)
+{
+	int r5 = (r * 31 + 127) / 255;
+	int g6 = (g * 63 + 127) / 255;
+	int b5 = (b * 31 + 127) / 255;
+
+	if (x7_fb_bgr)
+		return (uint16_t)((b5 << 11) | (g6 << 5) | r5);
+	return (uint16_t)((r5 << 11) | (g6 << 5) | b5);
+}
+
+/* exactly six hex digits, RRGGBB, as 0xRRGGBB; -1 for anything else */
+static long x7_osd_hex(const char *s)
+{
+	long v = 0;
+	int i;
+
+	if (!s)
+		return -1;
+	for (i = 0; i < 6; i++) {
+		char c = s[i];
+		int d;
+
+		if (c >= '0' && c <= '9')
+			d = c - '0';
+		else if (c >= 'a' && c <= 'f')
+			d = c - 'a' + 10;
+		else if (c >= 'A' && c <= 'F')
+			d = c - 'A' + 10;
+		else
+			return -1;	/* also the end of a shorter string */
+		v = v * 16 + d;
+	}
+	return s[6] ? -1 : v;
+}
+
+/* The user's accent, which x7-launch exports from the frontend's
+ * /run/x7-accent.state as X7_OSD_FILL, X7_OSD_TRACK and X7_OSD_TEXT
+ * (RRGGBB); a variable that is missing or not exactly that is the given
+ * colour. Read once, at the first overlay. */
+static uint16_t x7_osd_env(const char *name, int r, int g, int b)
+{
+	long v = x7_osd_hex(getenv(name));
+
+	if (v < 0)
+		return x7_osd_colour(r, g, b);
+	return x7_osd_colour((int)(v >> 16) & 255, (int)(v >> 8) & 255,
+			     (int)v & 255);
+}
+
+static void x7_osd_init(void)
+{
+	int y;
+
+	x7_osd_ready = 1;
+	/* the track, the level and the icons (and the play-time banner):
+	 * the accent; the battery's amber and red stay */
+	x7_osd_surface = x7_osd_env("X7_OSD_TRACK", 0x2C, 0x2C, 0x33);
+	x7_osd_fill = x7_osd_env("X7_OSD_FILL", 0x6A, 0x5E, 0xE0);
+	x7_osd_white = x7_osd_env("X7_OSD_TEXT", 0xF0, 0xF0, 0xF4);
+	x7_osd_amber = x7_osd_colour(0xF5, 0xA5, 0x24);
+	x7_osd_red = x7_osd_colour(0xE5, 0x48, 0x4D);
+
+	for (y = 0; y < OSD_H; y++) {
+		int dy2 = 0, dx2, x0, x1;
+
+		if (y < OSD_R)
+			dy2 = 2 * OSD_R - (2 * y + 1);
+		else if (y >= OSD_H - OSD_R)
+			dy2 = (2 * y + 1) - 2 * (OSD_H - OSD_R);
+		dx2 = x7_osd_isqrt(4 * OSD_R * OSD_R - dy2 * dy2);
+		x0 = (2 * OSD_R - dx2) / 2;
+		x1 = (2 * OSD_R + dx2 + 1) / 2;
+		if (x0 < 0)
+			x0 = 0;
+		if (x1 > OSD_W)
+			x1 = OSD_W;
+		x7_osd_x0[y] = (int16_t)x0;
+		x7_osd_x1[y] = (int16_t)x1;	/* exclusive */
+	}
+
+	/* 0: muted, 1..3: the waves by level, 4: brightness, 5: battery */
+	x7_osd_speaker(x7_osd_icon[0]);
+	x7_osd_line(x7_osd_icon[0], 15, 8, 21, 16);
+	x7_osd_line(x7_osd_icon[0], 21, 8, 15, 16);
+
+	x7_osd_speaker(x7_osd_icon[1]);
+	x7_osd_wave(x7_osd_icon[1], 5);
+
+	x7_osd_speaker(x7_osd_icon[2]);
+	x7_osd_wave(x7_osd_icon[2], 5);
+	x7_osd_wave(x7_osd_icon[2], 8);
+
+	x7_osd_speaker(x7_osd_icon[3]);
+	x7_osd_wave(x7_osd_icon[3], 5);
+	x7_osd_wave(x7_osd_icon[3], 8);
+	x7_osd_wave(x7_osd_icon[3], 11);
+
+	x7_osd_sun(x7_osd_icon[4]);
+
+	x7_osd_battery(x7_osd_icon[5]);
+}
+
+/* the colour at (px, py), relative to the pill's top left corner; 0 when
+ * outside the rounded shape */
+static int x7_osd_pixel(int px, int py, uint16_t *out)
+{
+	int fill_top, band, ix, iy;
+
+	if (px < 0 || px >= OSD_W || py < 0 || py >= OSD_H)
+		return 0;
+	if (px < x7_osd_x0[py] || px >= x7_osd_x1[py])
+		return 0;
+
+	if (x7_osd.kind == 2)
+		band = 5;
+	else if (x7_osd.kind)
+		band = 4;
+	else
+		band = x7_osd.percent == 0 ? 0 : x7_osd.percent <= 33 ? 1 :
+		       x7_osd.percent <= 66 ? 2 : 3;
+	ix = px - OSD_ICON_X;
+	iy = py - OSD_ICON_Y;
+	if (ix >= 0 && ix < OSD_ICON && iy >= 0 && iy < OSD_ICON &&
+	    x7_osd_icon[band][iy * OSD_ICON + ix]) {
+		*out = x7_osd_white;
+		return 1;
+	}
+
+	fill_top = x7_osd_fill_top(x7_osd.percent);
+	*out = py >= fill_top ? x7_osd_fill_colour(x7_osd.kind, x7_osd.percent) :
+	       x7_osd_surface;
+	return 1;
+}
+
+/* The picture leaves black bands above and below it, and those are not
+ * painted again every frame. A pill that reached one must be wiped by
+ * hand when it ends; inside the picture the next frame covers it. Both
+ * pages are wiped: with page flipping the other one still holds the old
+ * pill and would show it again every other frame. */
+static void x7_osd_erase_bands(int oy, int oh)
+{
+	int page, x, y;
+
+	for (page = 0; page < fb_pages; page++) {
+		volatile uint32_t *base = fb_page(page);
+
+		for (y = 0; y < OSD_H; y++) {
+			int sy = OSD_Y + y;
+			volatile uint16_t *row;
+
+			if (sy >= oy && sy < oy + oh)
+				continue;
+			row = (volatile uint16_t *)(base +
+				(unsigned int)sy * x7_fb_pitch32);
+			for (x = 0; x < OSD_W; x++)
+				row[OSD_X + x] = 0;
+		}
+	}
+}
+
+static uint16_t x7_osd_blend(uint16_t s, uint16_t d, int a)
+{
+	int ia = 256 - a;
+	int sr = (s >> 11) & 31, sg = (s >> 5) & 63, sb = s & 31;
+	int dr = (d >> 11) & 31, dg = (d >> 5) & 63, db = d & 31;
+
+	sr = (sr * a + dr * ia) >> 8;
+	sg = (sg * a + dg * ia) >> 8;
+	sb = (sb * a + db * ia) >> 8;
+	return (uint16_t)((sr << 11) | (sg << 5) | sb);
+}
+
+void x7_osd_command(int kind, int percent)
+{
+	x7_osd.seq++;
+	x7_osd.done = 0;
+	x7_osd.kind = kind;
+	x7_osd.percent = percent;
+	x7_osd.until = x7_ticks_ms() + x7_osd_hold_ms(kind);
+}
+
+/* up now? 1 with the opacity, 0 once it is gone */
+static int x7_osd_state(int *alpha, int *kind, int *percent)
+{
+	unsigned int now, left, fade;
+
+	if (!x7_osd.seq)
+		return 0;
+	now = x7_ticks_ms();
+	if ((int)(now - x7_osd.until) < 0) {
+		*alpha = 255;
+		*kind = x7_osd.kind;
+		*percent = x7_osd.percent;
+		return 1;
+	}
+	left = now - x7_osd.until;
+	fade = x7_osd_fade_ms(x7_osd.kind);
+	if (left >= fade) {
+		x7_osd.done = 1;
+		return 0;
+	}
+	*alpha = 255 - (int)(left * 255 / fade);
+	*kind = x7_osd.kind;
+	*percent = x7_osd.percent;
+	return 1;
+}
+
+/* Where the pill goes on the page and which screen pixel each of those
+ * page pixels shows; (*sx, *sy) is the pill's top left corner on the
+ * screen. With hardware scaling the pill is drawn at the picture's own
+ * size and the display enlarges it, so it lands in the same size on the
+ * 640x480 screen. */
+static int x7_osd_rect(int hw, int sw, int sh, int ox, int oy, int ow, int oh,
+		       int *rx, int *ry, int *rw, int *rh,
+		       int *mapx, int *mapy, int *sx, int *sy)
+{
+	int i, px = OSD_X, py = OSD_Y;
+
+	if (hw) {
+		int x0, x1, y0, y1;
+
+		if (sw <= 0 || sh <= 0 || ow <= 0 || oh <= 0)
+			return 0;
+		/* the display shows only its window: a picture that stops
+		 * short of the screen's edge (letterboxed, integer scaled)
+		 * gets the whole pill moved inside, not cut */
+		if (px + OSD_W > ox + ow)
+			px = ox + ow - OSD_W;
+		if (px < ox)
+			px = ox;
+		if (py + OSD_H > oy + oh)
+			py = oy + oh - OSD_H;
+		if (py < oy)
+			py = oy;
+		x0 = ((px - ox) * sw + ow - 1) / ow;
+		x1 = ((px + OSD_W - ox) * sw + ow - 1) / ow;
+		y0 = ((py - oy) * sh + oh - 1) / oh;
+		y1 = ((py + OSD_H - oy) * sh + oh - 1) / oh;
+		x0 &= ~1;
+		if (x1 & 1)
+			x1++;
+		if (x0 < 0)
+			x0 = 0;
+		if (y0 < 0)
+			y0 = 0;
+		if (x1 > sw)
+			x1 = sw;
+		if (y1 > sh)
+			y1 = sh;
+		if (x1 - x0 <= 0 || y1 - y0 <= 0)
+			return 0;
+		if (x1 - x0 > 64 || y1 - y0 > 200)
+			return 0;
+		*rx = x0;
+		*ry = y0;
+		*rw = x1 - x0;
+		*rh = y1 - y0;
+		for (i = 0; i < *rw; i++)
+			mapx[i] = ox + ((2 * (x0 + i) + 1) * ow) / (2 * sw);
+		for (i = 0; i < *rh; i++)
+			mapy[i] = oy + ((2 * (y0 + i) + 1) * oh) / (2 * sh);
+		*sx = px;
+		*sy = py;
+		return 1;
+	}
+
+	*rx = OSD_X;
+	*ry = OSD_Y;
+	*rw = OSD_W;
+	*rh = OSD_H;
+	for (i = 0; i < *rw; i++)
+		mapx[i] = OSD_X + i;
+	for (i = 0; i < *rh; i++)
+		mapy[i] = OSD_Y + i;
+	*sx = OSD_X;
+	*sy = OSD_Y;
+	return 1;
+}
+
+/* Draw the pill over the page the emulator just painted. hw != 0 says the
+ * display enlarges the top-left sw x sh picture to an ow x oh window at
+ * (ox, oy). */
+void x7_osd_draw(int hw, int sw, int sh, int ox, int oy, int ow, int oh)
+{
+	int alpha, kind, percent, rx, ry, rw, rh, sx, sy, x, y;
+	int mapx[64], mapy[200];
+	uint16_t row[64];
+
+	if (!x7_osd.seq || x7_osd.done) {
+		x7_osd.drawn = 0;
+		return;
+	}
+	if (!x7_osd_ready)
+		x7_osd_init();
+	if (!x7_fb)
+		return;
+
+	if (!x7_osd_state(&alpha, &kind, &percent) ||
+	    !x7_osd_rect(hw, sw, sh, ox, oy, ow, oh,
+			 &rx, &ry, &rw, &rh, mapx, mapy, &sx, &sy)) {
+		if (x7_osd.drawn && !hw && oh > 0)
+			x7_osd_erase_bands(oy, oh);
+		x7_osd.drawn = 0;
+		return;
+	}
+
+	for (y = 0; y < rh; y++) {
+		volatile uint16_t *d16 = (volatile uint16_t *)(x7_fb +
+			(unsigned int)(ry + y) * x7_fb_pitch32) + rx;
+		volatile uint32_t *d32 = (volatile uint32_t *)d16;
+
+		for (x = 0; x < rw; x++) {
+			uint16_t c;
+
+			if (!x7_osd_pixel(mapx[x] - sx,
+					  mapy[y] - sy, &c)) {
+				row[x] = d16[x];	/* the rounded corners */
+			} else if (alpha >= 255) {
+				row[x] = c;
+			} else {
+				row[x] = x7_osd_blend(c, d16[x], alpha);
+			}
+		}
+		for (x = 0; x < rw; x += 2)
+			d32[x / 2] = (uint32_t)row[x] |
+				((uint32_t)row[x + 1] << 16);
+	}
+
+	x7_osd.drawn = 1;
+	x7_osd.drawn_alpha = alpha;
+	x7_osd.drawn_kind = kind;
+	x7_osd.drawn_percent = percent;
+}
+
+/* for the menu, which only presents when it changes: does the page need
+ * painting again? */
+int x7_osd_needs_frame(void)
+{
+	int alpha, kind, percent;
+
+	if (!x7_osd.seq)
+		return 0;
+	if (x7_osd.done)
+		return x7_osd.drawn;
+	if (!x7_osd_state(&alpha, &kind, &percent))
+		return x7_osd.drawn;
+	if (!x7_osd.drawn)
+		return 1;
+	return alpha != x7_osd.drawn_alpha || kind != x7_osd.drawn_kind ||
+	       percent != x7_osd.drawn_percent;
+}
+
+/* how long the menu may sleep before the pill changes: -1 none, 0 now */
+int x7_osd_wait_ms(void)
+{
+	unsigned int now;
+	int left;
+
+	if (!x7_osd.seq)
+		return -1;
+	/* over and done with: the caller drew the empty page already, so no
+	 * timeout may keep it awake (a 0 here would spin the menu) */
+	if (x7_osd.done)
+		return -1;
+	now = x7_ticks_ms();
+	left = (int)(x7_osd.until - now);
+	if (left > 0)
+		return x7_osd.drawn ? left : 0;
+	if (-left >= (int)x7_osd_fade_ms(x7_osd.kind))
+		return x7_osd.drawn ? 0 : -1;
+	return 16;	/* the next fade step */
 }
 
 /* ===================================================== buttons */

@@ -135,6 +135,44 @@ static int parse_two(const char *s, long *a, long *b)
 	return 0;
 }
 
+/* X7_OSD <volume|brightness|battery> <percent>: strictly one word and a
+ * number 0..100, so a garbled line never turns into a level. */
+int x7_osd_parse(const char *s, int *kind, int *percent)
+{
+	int k, v = 0, digits = 0;
+
+	s = skip_blank(s);
+	if (strncmp(s, "volume", 6) == 0) {
+		k = 0;
+		s += 6;
+	} else if (strncmp(s, "brightness", 10) == 0) {
+		k = 1;
+		s += 10;
+	} else if (strncmp(s, "battery", 7) == 0) {
+		k = 2;
+		s += 7;
+	} else
+		return -1;
+	if (*s != ' ' && *s != '\t')
+		return -1;
+	s = skip_blank(s);
+	if (*s < '0' || *s > '9')
+		return -1;
+	while (*s >= '0' && *s <= '9') {
+		if (++digits > 3)
+			return -1;
+		v = v * 10 + (*s - '0');
+		s++;
+	}
+	if (v > 100)
+		return -1;
+	if (*skip_blank(s))
+		return -1;
+	*kind = k;
+	*percent = v;
+	return 0;
+}
+
 /* Returns the arguments when line starts with the whole command name, NULL
  * otherwise ("MENU_TOGGLE_X" is not "MENU_TOGGLE"). */
 static const char *match_cmd(const char *line, const char *name)
@@ -191,6 +229,15 @@ static int run_line(char *line, const struct x7_cmd_ops *ops)
 		if (parse_two(args, &a, &b) == 0 && a >= 0 && a <= 99999 &&
 		    (b == 0 || b == 1) && ops->cheat_set) {
 			ops->cheat_set((int)a, (int)b);
+			return 1;
+		}
+		return 0;
+	}
+	if ((args = match_cmd(line, "X7_OSD"))) {
+		int kind, percent;
+
+		if (x7_osd_parse(args, &kind, &percent) == 0 && ops->osd) {
+			ops->osd(kind, percent);
 			return 1;
 		}
 		return 0;

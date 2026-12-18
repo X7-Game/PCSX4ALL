@@ -75,6 +75,15 @@ void x7_present_canvas_2x(const uint16_t *canvas);
  * to the screen at screen pixel x (even), y. */
 void x7_fb_text(int x, int y, const char *text);
 
+/* The volume/brightness/battery pill (X7_OSD on the command channel): what
+ * was asked for, and drawing it before x7_present(). hw != 0 says the display
+ * enlarges the top-left sw x sh picture to an ow x oh window at (ox, oy);
+ * the pill is then drawn at the picture's size and enlarged with it. */
+void x7_osd_command(int kind, int percent);
+void x7_osd_draw(int hw, int sw, int sh, int ox, int oy, int ow, int oh);
+int x7_osd_needs_frame(void);
+int x7_osd_wait_ms(void);
+
 /* port.c: the 8x8 font, 8 bytes per character */
 extern const unsigned char x7_font8x8[];
 

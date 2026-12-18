@@ -28,6 +28,9 @@ struct x7_cmd_ops {
 	void (*load_state)(int slot);
 	void (*menu_toggle)(void);
 	void (*cheat_set)(int index, int on);
+	/* X7_OSD <volume|brightness|battery> <percent>: the overlay x7-hwmon
+	 * asks for */
+	void (*osd)(int kind, int percent);
 	/* once after a read that carried at least one command */
 	void (*batch_end)(void);
 };
@@ -40,6 +43,11 @@ void x7_cmd_init(void);
 /* Reads once from stdin; never blocks and never spins (end-of-file turns
  * the channel off). Run it where the pad is read, once per frame. */
 void x7_cmd_poll(const struct x7_cmd_ops *ops);
+
+/* X7_OSD <volume|brightness|battery> <0..100>; returns 0 and sets kind
+ * (0 volume, 1 brightness, 2 battery) and percent when the line is exactly
+ * that. */
+int x7_osd_parse(const char *args, int *kind, int *percent);
 
 /* The channel's fd, for poll() while a menu sleeps; -1 when the channel is
  * off. Readable means x7_cmd_poll() has something to take. */

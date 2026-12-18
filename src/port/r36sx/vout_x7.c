@@ -213,6 +213,8 @@ void vout_update(void)
 			bands_top = -1;		/* the CPU path clears them again */
 			if (Config.ShowFps)
 				x7_fb_text(0, 0, pl_data.stats_msg);
+			x7_osd_draw(1, sw, sh, 0, (X7_FB_H - oh) / 2,
+				    X7_FB_W, oh);
 			x7_present();
 			return;
 		}
@@ -247,6 +249,7 @@ void vout_update(void)
 
 	if (Config.ShowFps)
 		x7_fb_text(8, 8, pl_data.stats_msg);
+	x7_osd_draw(0, 0, 0, 0, top, X7_FB_W, out_h);
 	x7_present();
 }
 

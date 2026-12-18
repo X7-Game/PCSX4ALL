@@ -856,11 +856,17 @@ static void cmd_menu_toggle(void)
 	enter_menu();
 }
 
+static void cmd_osd(int kind, int percent)
+{
+	x7_osd_command(kind, percent);
+}
+
 static const struct x7_cmd_ops cmd_ops = {
 	.save_state = cmd_state_save,
 	.load_state = cmd_state_load,
 	.menu_toggle = cmd_menu_toggle,
 	.cheat_set = cmd_cheat_set,
+	.osd = cmd_osd,
 	.batch_end = cmd_batch_end,
 };
 
@@ -895,6 +901,7 @@ static const struct x7_cmd_ops menu_cmd_ops = {
 	.load_state = menu_state_load,
 	.menu_toggle = menu_cmd_toggle,
 	.cheat_set = cmd_cheat_set,
+	.osd = cmd_osd,
 	.batch_end = cmd_batch_end,
 };
 
@@ -904,6 +911,9 @@ static const struct x7_cmd_ops menu_cmd_ops = {
 static void menu_cmd_poll(void)
 {
 	x7_cmd_poll(&menu_cmd_ops);
+	/* this menu draws only when something changes: present the pill */
+	if (in_game_menu && x7_osd_needs_frame())
+		video_flip();
 }
 
 int x7_external_menu(void)
@@ -1020,8 +1030,13 @@ unsigned int port_menu_keys(void)
 	//  for a button, polling every 50 ms. Sleep until an input event
 	//  instead (the menus need no periodic redraw).
 	if (k == 0 && menu_idle) {
-		x7_input_wait(x7_quit_requested() ? 100 : -1,
-			      in_game_menu ? x7_cmd_fd() : -1);
+		int wait = x7_quit_requested() ? 100 : -1;
+		int osd_wait = x7_osd_wait_ms();
+
+		/* wake for the pill's fade or its end, as for a command */
+		if (osd_wait >= 0 && (wait < 0 || osd_wait < wait))
+			wait = osd_wait;
+		x7_input_wait(wait, in_game_menu ? x7_cmd_fd() : -1);
 		check_quit();
 		/* the command FIFO woke us: take the command (a half line
 		 * just leaves the bytes consumed, so we can sleep again) */
