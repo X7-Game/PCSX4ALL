@@ -56,10 +56,13 @@
 extern "C" {
 #endif
 
+static void tex4_init(void);
+
 int renderer_init(void)
 {
   memset((void*)&gpu_unai, 0, sizeof(gpu_unai));
   gpu_unai.vram = (uint16_t*)gpu.vram;
+  tex4_init();
 
   // Original standalone gpu_unai initialized TextureWindow[]. I added the
   //  same behavior here, since it seems unsafe to leave [2],[3] unset when
@@ -184,6 +187,118 @@ static inline bool fill_half_lines(PtrUnion packet)
          y >= gpu.screen.y && y + h <= gpu.screen.y + gpu.screen.vres;
 }
 
+// X7 Game: packed 4-bit texture pages (see TBA4 in gpu_unai.h).
+//  A 4-bit texture page is 64 halfwords x 256 lines of VRAM; there are 32 of
+//  them (16 across, 2 down), one bit each below. Rows of a page are 2048
+//  bytes apart in VRAM, so its 32 KB of texels span 512 KB: on a cache with
+//  8 KB ways a texture column's rows share a few sets, and the page needs
+//  128 TLB pages. The packed copy keeps them 128 bytes apart.
+//  A copy stays valid until VRAM under its page is written: by drawing (only
+//  ever inside the drawing area), fills, VRAM copies, uploads or a loaded
+//  state. Pages the drawing area overlaps are invalidated when it is set and
+//  never packed while it stays set, so render-to-texture keeps reading VRAM.
+static uint8_t tex4_pages[32][256 * 128] __attribute__((aligned(64)));
+static uint32_t tex4_valid;     // packed copy matches VRAM
+static uint32_t tex4_draw;      // pages the drawing area overlaps
+static int tex4_on = 1;         // X7_TEX4=0: always read VRAM
+static int tex4_check;          // X7_TEX4_CHECK=1: compare with VRAM, each
+                                //  page at most once a frame
+static uint32_t tex4_checked[32]; // frame of each page's last comparison
+static unsigned long tex4_packs, tex4_stale, tex4_checks;
+
+// pages under VRAM rectangle [x0,x1) x [y0,y1), already inside 1024x512
+static inline uint32_t tex4_rect_mask(int x0, int y0, int x1, int y1)
+{
+  if (x0 >= x1 || y0 >= y1)
+    return 0;
+  const uint32_t cols = (2u << ((x1 - 1) >> 6)) - (1u << (x0 >> 6));
+  uint32_t m = 0;
+  if (y0 < 256) m |= cols;
+  if (y1 > 256) m |= cols << 16;
+  return m;
+}
+
+// VRAM rectangle written; anything that reaches past an edge (and may wrap)
+//  invalidates every page
+static inline void tex4_dirty(int x, int y, int w, int h)
+{
+  if (w <= 0 || h <= 0)
+    return;
+  if (x < 0 || y < 0 || x + w > 1024 || y + h > 512)
+    tex4_valid = 0;
+  else
+    tex4_valid &= ~tex4_rect_mask(x, y, x + w, y + h);
+}
+
+static inline void tex4_set_draw_area(void)
+{
+  int x0 = gpu_unai.DrawingArea[0], y0 = gpu_unai.DrawingArea[1];
+  int x1 = gpu_unai.DrawingArea[2], y1 = gpu_unai.DrawingArea[3];
+  if (x1 > 1024) x1 = 1024;
+  if (y1 > 512) { y0 = 0; y1 = 512; }   // below VRAM: assume it wraps
+  tex4_draw = tex4_rect_mask(x0, y0, x1, y1);
+  tex4_valid &= ~tex4_draw;
+}
+
+static void tex4_pack(uint8_t *page, const uint16_t *src)
+{
+  for (int r = 0; r < 256; r++)
+    memcpy(page + r * 128, src + r * 1024, 128);
+  tex4_packs++;
+}
+
+static bool tex4_same(const uint8_t *page, const uint16_t *src)
+{
+  for (int r = 0; r < 256; r++)
+    if (memcmp(page + r * 128, src + r * 1024, 128))
+      return false;
+  return true;
+}
+
+// a 4-bit textured polygon is about to be drawn with the page gpuSetTexture()
+//  just selected: point its spans at a packed copy when that is safe
+static inline void tex4_select(void)
+{
+  const uint32_t slot = gpu_unai.GPU_GP1 & 0x1f;
+  const uint32_t bit = 1u << slot;
+  if (!tex4_on || (tex4_draw & bit))
+    return;                     // keep reading VRAM
+  uint8_t *page = tex4_pages[slot];
+  const uint16_t *src = gpu_unai.vram + ((slot >> 4) << 18) + ((slot & 15) << 6);
+  if (!(tex4_valid & bit)) {
+    tex4_pack(page, src);
+    tex4_valid |= bit;
+  } else if (tex4_check && tex4_checked[slot] != *gpu.state.frame_count) {
+    tex4_checked[slot] = *gpu.state.frame_count;
+    tex4_checks++;
+    if (!tex4_same(page, src)) {
+      if (!tex4_stale++)
+        fprintf(stderr, "[X7 tex4] stale packed page %u at frame %u\n",
+                slot, *gpu.state.frame_count);
+      tex4_pack(page, src);
+    }
+  }
+  const uint32_t off = gpu_unai.TBA - src;  // texture window offset, halfwords
+  gpu_unai.TBA4 = page + (off >> 10) * 128 + (off & 1023) * 2;
+  gpu_unai.tex4_rs = 7;
+}
+
+static void tex4_init(void)
+{
+  const char *e = getenv("X7_TEX4");
+  tex4_on = !(e && e[0] == '0');
+  e = getenv("X7_TEX4_CHECK");
+  tex4_check = e && e[0] == '1';
+  tex4_valid = tex4_draw = 0;
+}
+
+extern "C" void x7_tex4_report(void)
+{
+  if (tex4_check || getenv("X7_TEX4_STATS"))
+    fprintf(stderr, "[X7 tex4] on=%d packs=%lu checks=%lu stale=%lu\n",
+            tex4_on, tex4_packs, tex4_checks, tex4_stale);
+}
+
 static void gpuGP0Cmd_0xEx(gpu_unai_t &gpu_unai, uint32_t cmd_word)
 {
   // Assume incoming GP0 command is 0xE1..0xE6, convert to 1..6
@@ -229,6 +344,7 @@ static void gpuGP0Cmd_0xEx(gpu_unai_t &gpu_unai, uint32_t cmd_word)
       gpu_unai.DrawingArea[0] = cmd_word         & 0x3FF;
       gpu_unai.DrawingArea[1] = (cmd_word >> 10) & 0x3FF;
       update_ilace_mask();
+      tex4_set_draw_area();
     } break;
 
     case 4: {
@@ -236,6 +352,7 @@ static void gpuGP0Cmd_0xEx(gpu_unai_t &gpu_unai, uint32_t cmd_word)
       gpu_unai.DrawingArea[2] = (cmd_word         & 0x3FF) + 1;
       gpu_unai.DrawingArea[3] = ((cmd_word >> 10) & 0x3FF) + 1;
       update_ilace_mask();
+      tex4_set_draw_area();
     } break;
 
     case 5: {
@@ -286,9 +403,17 @@ int do_cmd_list(unsigned int *list, int list_len, int *last_cmd)
 
     switch (cmd)
     {
-      case 0x02:
+      case 0x02: {
+        // the rectangle gpuClearImage() clips to VRAM and fills
+        int x = packet.S2[2], y = packet.S2[3];
+        int x1 = x + (packet.S2[4] & 0x3ff), y1 = y + (packet.S2[5] & 0x3ff);
+        if (x < 0) x = 0;
+        if (y < 0) y = 0;
+        if (x1 > 1024) x1 = 1024;
+        if (y1 > 512) y1 = 512;
+        tex4_dirty(x, y, x1 - x, y1 - y);
         gpuClearImage(packet, fill_half_lines(packet));
-        break;
+      } break;
 
       case 0x20:
       case 0x21:
@@ -308,6 +433,7 @@ int do_cmd_list(unsigned int *list, int list_len, int *last_cmd)
       case 0x27: {          // Textured 3-pt poly
         gpuSetCLUT   (gpu_unai.PacketBuffer.U4[2] >> 16);
         gpuSetTexture(gpu_unai.PacketBuffer.U4[4] >> 16);
+        if (gpu_unai.TEXT_MODE == (1 << 5)) tex4_select();
 
         uint32_t driver_idx =
           (gpu_unai.blit_mask?1024:0) |
@@ -344,6 +470,7 @@ int do_cmd_list(unsigned int *list, int list_len, int *last_cmd)
       case 0x2F: {          // Textured 4-pt poly
         gpuSetCLUT   (gpu_unai.PacketBuffer.U4[2] >> 16);
         gpuSetTexture(gpu_unai.PacketBuffer.U4[4] >> 16);
+        if (gpu_unai.TEXT_MODE == (1 << 5)) tex4_select();
 
         uint32_t driver_idx =
           (gpu_unai.blit_mask?1024:0) |
@@ -385,6 +512,7 @@ int do_cmd_list(unsigned int *list, int list_len, int *last_cmd)
       case 0x37: {          // Gouraud-shaded, textured 3-pt poly
         gpuSetCLUT    (gpu_unai.PacketBuffer.U4[2] >> 16);
         gpuSetTexture (gpu_unai.PacketBuffer.U4[5] >> 16);
+        if (gpu_unai.TEXT_MODE == (1 << 5)) tex4_select();
         PP driver = gpuPolySpanDrivers[
           (gpu_unai.blit_mask?1024:0) |
           Dithering |
@@ -414,6 +542,7 @@ int do_cmd_list(unsigned int *list, int list_len, int *last_cmd)
       case 0x3F: {          // Gouraud-shaded, textured 4-pt poly
         gpuSetCLUT    (gpu_unai.PacketBuffer.U4[2] >> 16);
         gpuSetTexture (gpu_unai.PacketBuffer.U4[5] >> 16);
+        if (gpu_unai.TEXT_MODE == (1 << 5)) tex4_select();
         PP driver = gpuPolySpanDrivers[
           (gpu_unai.blit_mask?1024:0) |
           Dithering |
@@ -608,6 +737,7 @@ int do_cmd_list(unsigned int *list, int list_len, int *last_cmd)
       } break;
 
       case 0x80:          //  vid -> vid
+        tex4_dirty(packet.U2[4] & 1023, packet.U2[5] & 511, packet.U2[6], packet.U2[7]);
         gpuMoveImage(packet);
         break;
 
@@ -651,6 +781,7 @@ void renderer_sync_ecmds(uint32_t *ecmds)
 
 void renderer_update_caches(int x, int y, int w, int h)
 {
+  tex4_dirty(x, y, w, h);
 }
 
 void renderer_flush_queues(void)
@@ -665,6 +796,7 @@ void renderer_set_interlace(int enable, int is_odd)
 void renderer_set_config(const struct gpulib_config_t *config)
 {
   gpu_unai.vram = (uint16_t*)gpu.vram;
+  tex4_valid = 0;
 }
 
 

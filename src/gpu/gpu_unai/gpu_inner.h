@@ -557,6 +557,9 @@ endpolynotextgou:
 
 		const uint16_t* TBA_ = gpu_unai.TBA;
 		const uint16_t* CBA_; if (CF_TEXTMODE!=3) CBA_ = gpu_unai.CBA;
+		// 4-bit: texel rows are 1 << rs4 bytes apart (VRAM or a packed copy)
+		const uint8_t* TBA4_; uint32_t rs4;
+		if (CF_TEXTMODE==1) { TBA4_ = gpu_unai.TBA4; rs4 = gpu_unai.tex4_rs; }
 
 		uint8_t r5, g5, b5;
 		uint8_t r8, g8, b8;
@@ -593,7 +596,7 @@ endpolynotextgou:
 		if (PF) {
 			const int32_t du = l_u_inc * PF, dv = l_v_inc * PF;
 			pf_d = (dv >> 10) * 2048;
-			if (CF_TEXTMODE==1) pf_d += du >> 11;
+			if (CF_TEXTMODE==1) pf_d = (dv >> 10) * (int32_t)(1u << rs4) + (du >> 11);
 			if (CF_TEXTMODE==2) pf_d += du >> 10;
 			if (CF_TEXTMODE==3) pf_d += (du >> 10) * 2;
 		}
@@ -608,8 +611,8 @@ endpolynotextgou:
 			//           (UNAI originally used 16.16)
 			if (CF_TEXTMODE==1) {  //  4bpp (CLUT)
 				uint32_t tu=(l_u>>10);
-				uint32_t tv=(l_v<<1)&(0xff<<11);
-				const uint8_t *tp = (const uint8_t*)TBA_ + tv + (tu>>1);
+				uint32_t tv=(l_v>>10)<<rs4;  // l_v stays below 256<<10 (v_msk)
+				const uint8_t *tp = TBA4_ + tv + (tu>>1);
 				if (PF) __builtin_prefetch(tp + pf_d);
 				uint8_t rgb=*tp;
 				uSrc=CBA_[(rgb>>((tu&1)<<2))&0xf];

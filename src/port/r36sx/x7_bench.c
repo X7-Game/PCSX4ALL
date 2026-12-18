@@ -662,6 +662,8 @@ static double ts_diff(const struct timespec *a, const struct timespec *b)
 	return (double)(b->tv_sec - a->tv_sec) + (b->tv_nsec - a->tv_nsec) * 1e-9;
 }
 
+extern void x7_tex4_report(void);	/* gpu_unai/gpulib_if.cpp */
+
 static void bench_finish(void)
 {
 	struct timespec t1_wall, t1_cpu;
@@ -678,6 +680,7 @@ static void bench_finish(void)
 	ev_print();
 	fputc('\n', stderr);
 	prof_write();
+	x7_tex4_report();
 	if (prof_path)
 		fprintf(stderr, "[X7 bench] profile: %u samples in %s\n", prof_n, prof_path);
 	fflush(stderr);

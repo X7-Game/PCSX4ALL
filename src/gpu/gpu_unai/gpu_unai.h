@@ -195,6 +195,14 @@ struct gpu_unai_t {
 	uint16_t* TBA;              // Ptr to current texture in VRAM
 	uint16_t* CBA;              // Ptr to current CLUT in VRAM
 
+	// X7 Game: 4-bit polygon textures are read from a packed copy of their
+	//  texture page (rows 128 bytes apart instead of VRAM's 2048), which fits
+	//  the cache and the TLB. TBA4 is the texel base the 4-bit polygon spans
+	//  use, tex4_rs its row shift: 7 for a packed copy, 11 for VRAM itself
+	//  (gpulib_if.cpp decides per primitive; the standalone GPU uses VRAM).
+	const uint8_t* TBA4;
+	uint32_t tex4_rs;
+
 	////////////////////////////////////////////////////////////////////////////
 	//  Inner Loop parameters
 
