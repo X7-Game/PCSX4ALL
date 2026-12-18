@@ -44,9 +44,9 @@ void x7_cmd_init(void);
  * the channel off). Run it where the pad is read, once per frame. */
 void x7_cmd_poll(const struct x7_cmd_ops *ops);
 
-/* X7_OSD <volume|brightness|battery> <0..100>; returns 0 and sets kind
- * (0 volume, 1 brightness, 2 battery) and percent when the line is exactly
- * that. */
+/* X7_OSD <volume|brightness|battery> <0..100> or <timer> <0..99>; returns 0
+ * and sets kind (0 volume, 1 brightness, 2 battery, 3 timer) and percent
+ * (the timer's minutes) when the line is exactly that. */
 int x7_osd_parse(const char *args, int *kind, int *percent);
 
 /* The channel's fd, for poll() while a menu sleeps; -1 when the channel is

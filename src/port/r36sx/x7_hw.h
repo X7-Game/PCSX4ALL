@@ -84,6 +84,13 @@ void x7_osd_draw(int hw, int sw, int sh, int ox, int oy, int ow, int oh);
 int x7_osd_needs_frame(void);
 int x7_osd_wait_ms(void);
 
+/* The play-time warning banner (X7_OSD timer <minutes>): 4 s, 300 ms fade,
+ * beside the pill. Same drawing and scaling arguments as x7_osd_draw(). */
+void x7_timer_command(int minutes);
+void x7_timer_draw(int hw, int sw, int sh, int ox, int oy, int ow, int oh);
+int x7_timer_needs_frame(void);
+int x7_timer_wait_ms(void);
+
 /* port.c: the 8x8 font, 8 bytes per character */
 extern const unsigned char x7_font8x8[];
 

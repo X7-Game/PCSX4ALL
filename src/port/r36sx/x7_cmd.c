@@ -135,14 +135,17 @@ static int parse_two(const char *s, long *a, long *b)
 	return 0;
 }
 
-/* X7_OSD <volume|brightness|battery> <percent>: strictly one word and a
- * number 0..100, so a garbled line never turns into a level. */
+/* X7_OSD <volume|brightness|battery> <0..100> or <timer> <0..99>: strictly
+ * one word and a number, so a garbled line never turns into a level. */
 int x7_osd_parse(const char *s, int *kind, int *percent)
 {
 	int k, v = 0, digits = 0;
 
 	s = skip_blank(s);
-	if (strncmp(s, "volume", 6) == 0) {
+	if (strncmp(s, "timer", 5) == 0) {
+		k = 3;
+		s += 5;
+	} else if (strncmp(s, "volume", 6) == 0) {
 		k = 0;
 		s += 6;
 	} else if (strncmp(s, "brightness", 10) == 0) {
@@ -158,14 +161,23 @@ int x7_osd_parse(const char *s, int *kind, int *percent)
 	s = skip_blank(s);
 	if (*s < '0' || *s > '9')
 		return -1;
-	while (*s >= '0' && *s <= '9') {
-		if (++digits > 3)
+	if (k == 3) {
+		/* one or two digits, 0..99 */
+		v = *s++ - '0';
+		if (*s >= '0' && *s <= '9')
+			v = v * 10 + (*s++ - '0');
+		if (v > 99)
 			return -1;
-		v = v * 10 + (*s - '0');
-		s++;
+	} else {
+		while (*s >= '0' && *s <= '9') {
+			if (++digits > 3)
+				return -1;
+			v = v * 10 + (*s - '0');
+			s++;
+		}
+		if (v > 100)
+			return -1;
 	}
-	if (v > 100)
-		return -1;
 	if (*skip_blank(s))
 		return -1;
 	*kind = k;

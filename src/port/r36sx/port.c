@@ -858,7 +858,10 @@ static void cmd_menu_toggle(void)
 
 static void cmd_osd(int kind, int percent)
 {
-	x7_osd_command(kind, percent);
+	if (kind == 3)
+		x7_timer_command(percent);
+	else
+		x7_osd_command(kind, percent);
 }
 
 static const struct x7_cmd_ops cmd_ops = {
@@ -911,8 +914,10 @@ static const struct x7_cmd_ops menu_cmd_ops = {
 static void menu_cmd_poll(void)
 {
 	x7_cmd_poll(&menu_cmd_ops);
-	/* this menu draws only when something changes: present the pill */
-	if (in_game_menu && x7_osd_needs_frame())
+	/* this menu draws only when something changes: present the pill or
+	 * the play-time banner */
+	if (in_game_menu &&
+	    (x7_osd_needs_frame() || x7_timer_needs_frame()))
 		video_flip();
 }
 
@@ -1032,8 +1037,11 @@ unsigned int port_menu_keys(void)
 	if (k == 0 && menu_idle) {
 		int wait = x7_quit_requested() ? 100 : -1;
 		int osd_wait = x7_osd_wait_ms();
+		int timer_wait = x7_timer_wait_ms();
 
-		/* wake for the pill's fade or its end, as for a command */
+		/* wake for an overlay's fade or its end, as for a command */
+		if (timer_wait >= 0 && (osd_wait < 0 || timer_wait < osd_wait))
+			osd_wait = timer_wait;
 		if (osd_wait >= 0 && (wait < 0 || osd_wait < wait))
 			wait = osd_wait;
 		x7_input_wait(wait, in_game_menu ? x7_cmd_fd() : -1);

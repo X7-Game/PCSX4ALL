@@ -312,6 +312,8 @@ void x7_present_canvas_2x(const uint16_t *canvas)
 		}
 		x7_osd_draw(1, X7_FB_W / 2, X7_FB_H / 2, 0, 0,
 			    X7_FB_W, X7_FB_H);
+		x7_timer_draw(1, X7_FB_W / 2, X7_FB_H / 2, 0, 0,
+			      X7_FB_W, X7_FB_H);
 		x7_present();
 		return;
 	}
@@ -334,6 +336,7 @@ void x7_present_canvas_2x(const uint16_t *canvas)
 		x7_fb_write_line(2 * y + 1, line);
 	}
 	x7_osd_draw(0, 0, 0, 0, 0, 0, 0);
+	x7_timer_draw(0, 0, 0, 0, 0, 0, 0);
 	x7_present();
 }
 
@@ -921,6 +924,399 @@ int x7_osd_wait_ms(void)
 		return x7_osd.drawn ? left : 0;
 	if (-left >= (int)x7_osd_fade_ms(x7_osd.kind))
 		return x7_osd.drawn ? 0 : -1;
+	return 16;	/* the next fade step */
+}
+
+/* ------------------------------------------------- play-time banner
+ *
+ * X7_OSD timer <minutes> comes from the frontend at 10 and 2 minutes left
+ * (and 0 when the limit is reached). The banner is language-neutral: an
+ * hourglass, the minutes in large seven-segment digits and a drawn prime
+ * (U+2032 is not in the fonts). It shows for 4 s and fades over 300 ms,
+ * beside the volume pill; both may be up at once. */
+
+#define X7_TIMER_W 200
+#define X7_TIMER_H 48
+#define X7_TIMER_R 24
+#define X7_TIMER_X ((X7_FB_W - X7_TIMER_W) / 2)
+#define X7_TIMER_Y 24
+#define X7_TIMER_ICON_W 24
+#define X7_TIMER_ICON_H 24
+#define X7_TIMER_ICON_Y 12
+#define X7_TIMER_DIGIT_W 18
+#define X7_TIMER_DIGIT_H 28
+#define X7_TIMER_DIGIT_Y 10
+#define X7_TIMER_STRIDE 20
+#define X7_TIMER_PRIME_W 5
+#define X7_TIMER_PRIME_H 10
+#define X7_TIMER_PRIME_Y 8
+#define X7_TIMER_HOLD_MS 4000
+#define X7_TIMER_FADE_MS 300
+
+struct x7_timer_state {
+	unsigned int seq;
+	int minutes;
+	unsigned int until;		/* monotonic ms */
+	int done;
+	int drawn;
+	int drawn_alpha, drawn_minutes;
+};
+static struct x7_timer_state x7_timer;
+static int x7_timer_ready;
+static int16_t x7_timer_x0[X7_TIMER_H], x7_timer_x1[X7_TIMER_H];
+static uint8_t x7_timer_digit[10][X7_TIMER_DIGIT_W * X7_TIMER_DIGIT_H];
+static uint8_t x7_timer_glass[X7_TIMER_ICON_W * X7_TIMER_ICON_H];
+static uint8_t x7_timer_prime[X7_TIMER_PRIME_W * X7_TIMER_PRIME_H];
+
+static int x7_timer_ndigits(int minutes)
+{
+	return minutes >= 10 ? 2 : 1;
+}
+
+static void x7_timer_px(uint8_t *m, int w, int h, int x, int y)
+{
+	if (x >= 0 && x < w && y >= 0 && y < h)
+		m[y * w + x] = 1;
+}
+
+static void x7_timer_hseg(uint8_t *m, int y)
+{
+	int x, i;
+
+	for (x = 3; x <= 14; x++)
+		for (i = 0; i < 4; i++)
+			x7_timer_px(m, X7_TIMER_DIGIT_W, X7_TIMER_DIGIT_H, x, y + i);
+}
+
+static void x7_timer_vseg(uint8_t *m, int x, int y0, int y1)
+{
+	int y, i;
+
+	for (y = y0; y <= y1; y++)
+		for (i = 0; i < 4; i++)
+			x7_timer_px(m, X7_TIMER_DIGIT_W, X7_TIMER_DIGIT_H, x + i, y);
+}
+
+static void x7_timer_make_digit(size_t d, int seg)
+{
+	uint8_t *m = x7_timer_digit[d];
+
+	memset(m, 0, X7_TIMER_DIGIT_W * X7_TIMER_DIGIT_H);
+	if (seg & 0x01) x7_timer_hseg(m, 0);
+	if (seg & 0x02) x7_timer_vseg(m, 14, 3, 12);
+	if (seg & 0x04) x7_timer_vseg(m, 14, 15, 24);
+	if (seg & 0x08) x7_timer_hseg(m, 24);
+	if (seg & 0x10) x7_timer_vseg(m, 0, 15, 24);
+	if (seg & 0x20) x7_timer_vseg(m, 0, 3, 12);
+	if (seg & 0x40) x7_timer_hseg(m, 12);
+}
+
+static void x7_timer_glass_mask(uint8_t *m)
+{
+	int x, y;
+
+	memset(m, 0, X7_TIMER_ICON_W * X7_TIMER_ICON_H);
+	for (x = 5; x <= 18; x++) {
+		x7_timer_px(m, X7_TIMER_ICON_W, X7_TIMER_ICON_H, x, 4);
+		x7_timer_px(m, X7_TIMER_ICON_W, X7_TIMER_ICON_H, x, 5);
+		x7_timer_px(m, X7_TIMER_ICON_W, X7_TIMER_ICON_H, x, 18);
+		x7_timer_px(m, X7_TIMER_ICON_W, X7_TIMER_ICON_H, x, 19);
+	}
+	for (y = 4; y <= 19; y++) {
+		int dx = (y - 4) * 11 / 15;
+
+		x7_timer_px(m, X7_TIMER_ICON_W, X7_TIMER_ICON_H, 6 + dx, y);
+		x7_timer_px(m, X7_TIMER_ICON_W, X7_TIMER_ICON_H, 7 + dx, y);
+		x7_timer_px(m, X7_TIMER_ICON_W, X7_TIMER_ICON_H, 17 - dx, y);
+		x7_timer_px(m, X7_TIMER_ICON_W, X7_TIMER_ICON_H, 16 - dx, y);
+	}
+}
+
+static void x7_timer_prime_mask(uint8_t *m)
+{
+	int y;
+
+	memset(m, 0, X7_TIMER_PRIME_W * X7_TIMER_PRIME_H);
+	for (y = 0; y < X7_TIMER_PRIME_H; y++) {
+		int x = y * 3 / (X7_TIMER_PRIME_H - 1);
+
+		x7_timer_px(m, X7_TIMER_PRIME_W, X7_TIMER_PRIME_H, x, y);
+		x7_timer_px(m, X7_TIMER_PRIME_W, X7_TIMER_PRIME_H, x + 1, y);
+		if (x + 2 < X7_TIMER_PRIME_W)
+			x7_timer_px(m, X7_TIMER_PRIME_W, X7_TIMER_PRIME_H, x + 2, y);
+	}
+}
+
+static void x7_timer_init(void)
+{
+	static const int segs[10] = {
+		0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F
+	};
+	int i, y;
+
+	x7_timer_ready = 1;
+	for (i = 0; i < 10; i++)
+		x7_timer_make_digit((size_t)i, segs[i]);
+	x7_timer_glass_mask(x7_timer_glass);
+	x7_timer_prime_mask(x7_timer_prime);
+
+	for (y = 0; y < X7_TIMER_H; y++) {
+		int dy2, dx2;
+
+		if (y < X7_TIMER_R)
+			dy2 = 2 * X7_TIMER_R - (2 * y + 1);
+		else
+			dy2 = (2 * y + 1) - 2 * (X7_TIMER_H - X7_TIMER_R);
+		dx2 = x7_osd_isqrt(4 * X7_TIMER_R * X7_TIMER_R - dy2 * dy2);
+		x7_timer_x0[y] = (int16_t)((2 * X7_TIMER_R - dx2) / 2);
+		x7_timer_x1[y] = (int16_t)((2 * (X7_TIMER_W - X7_TIMER_R) + dx2 + 1) / 2);
+		if (x7_timer_x0[y] < 0)
+			x7_timer_x0[y] = 0;
+		if (x7_timer_x1[y] > X7_TIMER_W)
+			x7_timer_x1[y] = X7_TIMER_W;
+	}
+}
+
+/* the colour at (px, py), relative to the banner's top left corner */
+static int x7_timer_pixel(int minutes, int px, int py, uint16_t *out)
+{
+	int n = x7_timer_ndigits(minutes);
+	int content_w = 40 + n * X7_TIMER_STRIDE;
+	int cx = (X7_TIMER_W - content_w) / 2;
+	int dx = cx + 34;
+	int prime_x = dx + n * X7_TIMER_STRIDE + 1;
+	uint16_t digit_col = minutes <= 2 ? x7_osd_fill : x7_osd_white;
+	int ix, iy;
+
+	if (px < 0 || px >= X7_TIMER_W || py < 0 || py >= X7_TIMER_H)
+		return 0;
+	if (px < x7_timer_x0[py] || px >= x7_timer_x1[py])
+		return 0;
+
+	ix = px - cx;
+	iy = py - X7_TIMER_ICON_Y;
+	if (ix >= 0 && ix < X7_TIMER_ICON_W && iy >= 0 && iy < X7_TIMER_ICON_H &&
+	    x7_timer_glass[iy * X7_TIMER_ICON_W + ix]) {
+		*out = x7_osd_white;
+		return 1;
+	}
+	if (py >= X7_TIMER_DIGIT_Y && py < X7_TIMER_DIGIT_Y + X7_TIMER_DIGIT_H && px >= dx &&
+	    px < dx + n * X7_TIMER_STRIDE - 2) {
+		int d = (px - dx) / X7_TIMER_STRIDE;
+		int lx = (px - dx) % X7_TIMER_STRIDE;
+		int value = n == 2 && d == 0 ? minutes / 10 : minutes % 10;
+
+		if (lx < X7_TIMER_DIGIT_W &&
+		    x7_timer_digit[value]
+			[(py - X7_TIMER_DIGIT_Y) * X7_TIMER_DIGIT_W + lx]) {
+			*out = digit_col;
+			return 1;
+		}
+	}
+	if (px >= prime_x && px < prime_x + X7_TIMER_PRIME_W &&
+	    py >= X7_TIMER_PRIME_Y && py < X7_TIMER_PRIME_Y + X7_TIMER_PRIME_H &&
+	    x7_timer_prime[(py - X7_TIMER_PRIME_Y) * X7_TIMER_PRIME_W + px - prime_x]) {
+		*out = digit_col;
+		return 1;
+	}
+
+	*out = x7_osd_surface;
+	return 1;
+}
+
+void x7_timer_command(int minutes)
+{
+	x7_timer.seq++;
+	x7_timer.minutes = minutes;
+	x7_timer.done = 0;
+	x7_timer.until = x7_ticks_ms() + X7_TIMER_HOLD_MS;
+}
+
+static int x7_timer_state(int *alpha, int *minutes)
+{
+	unsigned int now, left;
+
+	if (!x7_timer.seq)
+		return 0;
+	now = x7_ticks_ms();
+	if ((int)(now - x7_timer.until) < 0) {
+		*alpha = 255;
+		*minutes = x7_timer.minutes;
+		return 1;
+	}
+	left = now - x7_timer.until;
+	if (left >= X7_TIMER_FADE_MS) {
+		x7_timer.done = 1;
+		return 0;
+	}
+	*alpha = 255 - (int)(left * 255 / X7_TIMER_FADE_MS);
+	*minutes = x7_timer.minutes;
+	return 1;
+}
+
+/* the bands are not repainted every frame, so a banner that reached one
+ * is wiped on both pages when it ends */
+static void x7_timer_erase_bands(int oy, int oh)
+{
+	int page, x, y;
+
+	for (page = 0; page < fb_pages; page++) {
+		volatile uint32_t *base = fb_page(page);
+
+		for (y = 0; y < X7_TIMER_H; y++) {
+			int sy = X7_TIMER_Y + y;
+
+			if (sy >= oy && sy < oy + oh)
+				continue;
+			{
+				volatile uint16_t *row = (volatile uint16_t *)(base +
+					(unsigned int)sy * x7_fb_pitch32);
+				for (x = 0; x < X7_TIMER_W; x++)
+					row[X7_TIMER_X + x] = 0;
+			}
+		}
+	}
+}
+
+void x7_timer_draw(int hw, int sw, int sh, int ox, int oy, int ow, int oh)
+{
+	int alpha, minutes, rx, ry, rw, rh, x, y;
+	int mapx[202], mapy[50];
+	int px = X7_TIMER_X, py = X7_TIMER_Y;
+	uint16_t row[202];
+
+	if (!x7_timer.seq || x7_timer.done) {
+		x7_timer.drawn = 0;
+		return;
+	}
+	if (!x7_timer_ready)
+		x7_timer_init();
+	/* the banner uses the pill's colours; it may be the first overlay */
+	if (!x7_osd_ready)
+		x7_osd_init();
+	if (!x7_fb) {
+		x7_timer.drawn = 0;
+		return;
+	}
+
+	if (!x7_timer_state(&alpha, &minutes)) {
+		if (x7_timer.drawn && !hw && oh > 0)
+			x7_timer_erase_bands(oy, oh);
+		x7_timer.drawn = 0;
+		return;
+	}
+
+	if (hw) {
+		int x0, x1, y0, y1;
+
+		if (sw <= 0 || sh <= 0 || ow <= 0 || oh <= 0) {
+			x7_timer.drawn = 0;
+			return;
+		}
+		/* the display only shows its window: move the banner inside */
+		if (px < ox)
+			px = ox;
+		if (px + X7_TIMER_W > ox + ow)
+			px = ox + ow - X7_TIMER_W;
+		if (py < oy)
+			py = oy;
+		if (py + X7_TIMER_H > oy + oh)
+			py = oy + oh - X7_TIMER_H;
+		x0 = ((px - ox) * sw + ow - 1) / ow;
+		x1 = ((px + X7_TIMER_W - ox) * sw + ow - 1) / ow;
+		y0 = ((py - oy) * sh + oh - 1) / oh;
+		y1 = ((py + X7_TIMER_H - oy) * sh + oh - 1) / oh;
+		x0 &= ~1;
+		if (x1 & 1)
+			x1++;
+		if (x0 < 0) x0 = 0;
+		if (y0 < 0) y0 = 0;
+		if (x1 > sw) x1 = sw;
+		if (y1 > sh) y1 = sh;
+		if (x1 - x0 <= 0 || y1 - y0 <= 0) {
+			x7_timer.drawn = 0;
+			return;
+		}
+		if (x1 - x0 > 202 || y1 - y0 > 50) {
+			x7_timer.drawn = 0;
+			return;
+		}
+		rx = x0;
+		ry = y0;
+		rw = x1 - x0;
+		rh = y1 - y0;
+		for (x = 0; x < rw; x++)
+			mapx[x] = ox + ((2 * (x0 + x) + 1) * ow) / (2 * sw);
+		for (y = 0; y < rh; y++)
+			mapy[y] = oy + ((2 * (y0 + y) + 1) * oh) / (2 * sh);
+	} else {
+		rx = px;
+		ry = py;
+		rw = X7_TIMER_W;
+		rh = X7_TIMER_H;
+		for (x = 0; x < rw; x++)
+			mapx[x] = px + x;
+		for (y = 0; y < rh; y++)
+			mapy[y] = py + y;
+	}
+
+	for (y = 0; y < rh; y++) {
+		volatile uint16_t *d16 = (volatile uint16_t *)(x7_fb +
+			(unsigned int)(ry + y) * x7_fb_pitch32) + rx;
+		volatile uint32_t *d32 = (volatile uint32_t *)d16;
+
+		for (x = 0; x < rw; x++) {
+			uint16_t c;
+
+			if (!x7_timer_pixel(minutes, mapx[x] - px,
+					    mapy[y] - py, &c))
+				row[x] = d16[x];	/* the rounded ends */
+			else if (alpha >= 255)
+				row[x] = c;
+			else
+				row[x] = x7_osd_blend(c, d16[x], alpha);
+		}
+		for (x = 0; x < rw; x += 2)
+			d32[x / 2] = (uint32_t)row[x] |
+				((uint32_t)row[x + 1] << 16);
+	}
+
+	x7_timer.drawn = 1;
+	x7_timer.drawn_alpha = alpha;
+	x7_timer.drawn_minutes = minutes;
+}
+
+int x7_timer_needs_frame(void)
+{
+	int alpha, minutes;
+
+	if (!x7_timer.seq)
+		return 0;
+	if (x7_timer.done)
+		return x7_timer.drawn;
+	if (!x7_timer_state(&alpha, &minutes))
+		return x7_timer.drawn;
+	if (!x7_timer.drawn)
+		return 1;
+	return alpha != x7_timer.drawn_alpha ||
+	       minutes != x7_timer.drawn_minutes;
+}
+
+int x7_timer_wait_ms(void)
+{
+	unsigned int now;
+	int left;
+
+	if (!x7_timer.seq)
+		return -1;
+	if (x7_timer.done)
+		return -1;
+	now = x7_ticks_ms();
+	left = (int)(x7_timer.until - now);
+	if (left > 0)
+		return x7_timer.drawn ? left : 0;
+	if (-left >= X7_TIMER_FADE_MS)
+		return -1;
 	return 16;	/* the next fade step */
 }
 
