@@ -43,6 +43,12 @@ struct gpu_unai_config_t {
 	                          //  Normally 0. Value '1' will skip rendering
 	                          //  odd lines.
 
+	uint8_t half480:1;        // X7 Game: in 480-line video modes, draw
+	                          //  only the even lines of the frame buffer
+	                          //  (the video output shows each twice).
+	                          //  About half the drawing work; half the
+	                          //  vertical detail. See update_ilace_mask().
+
 	uint8_t lighting:1;
 	uint8_t fast_lighting:1;
 	uint8_t blending:1;

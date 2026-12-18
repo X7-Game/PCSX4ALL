@@ -502,6 +502,9 @@ void config_load()
 		} else if (!strcmp(line, "interlace")) {
 			sscanf(arg, "%d", &value);
 			gpu_unai_config_ext.ilace_force = value;
+		} else if (!strcmp(line, "half480")) {
+			sscanf(arg, "%d", &value);
+			gpu_unai_config_ext.half480 = value != 0;
 		}
 #endif
 	}
@@ -576,11 +579,13 @@ void config_save()
 
 #ifdef GPU_UNAI
 	fprintf(f, "interlace %d\n"
+		   "half480 %d\n"
 		   "lighting %d\n"
 		   "fast_lighting %d\n"
 		   "blending %d\n"
 		   "dithering %d\n",
 		   gpu_unai_config_ext.ilace_force,
+		   gpu_unai_config_ext.half480,
 		   gpu_unai_config_ext.lighting,
 		   gpu_unai_config_ext.fast_lighting,
 		   gpu_unai_config_ext.blending,
@@ -1267,6 +1272,7 @@ int main (int argc, char **argv)
 	// gpu_unai
 #ifdef GPU_UNAI
 	gpu_unai_config_ext.ilace_force = 0;
+	gpu_unai_config_ext.half480 = 1;	/* X7 Game default: 480-line games at half the lines */
 	gpu_unai_config_ext.pixel_skip = 0;
 	gpu_unai_config_ext.lighting = 1;
 	gpu_unai_config_ext.fast_lighting = 1;
@@ -1277,6 +1283,13 @@ int main (int argc, char **argv)
 
 	// Load config from file.
 	config_load();
+#ifdef GPU_UNAI
+	{	/* benchmarks: X7_HALF480=0/1 overrides the saved setting */
+		const char *e = getenv("X7_HALF480");
+		if (e && *e)
+			gpu_unai_config_ext.half480 = atoi(e) != 0;
+	}
+#endif
 
 	// Check if LastDir exists.
 	probe_lastdir();

@@ -149,6 +149,27 @@ void renderer_notify_res_change(void)
 }
 
 // Handles GP0 draw settings commands 0xE1...0xE6
+// X7 Game 'half480': in a 480-line video mode, draw only the even VRAM
+//  lines of the frame buffer, and let the video output show each line twice
+//  (vout_x7.c). Polygons and sprites skip the odd lines through ilace_mask,
+//  as the old line-skip option did, but only while the drawing area is a
+//  frame buffer: it starts inside the displayed area, or it is taller than
+//  a texture page (a second buffer). Smaller drawing areas elsewhere in
+//  VRAM are textures being rendered, and keep every line.
+static inline void update_ilace_mask(void)
+{
+  uint8_t m = gpu_unai.config.ilace_force;
+  if (gpu_unai.config.half480 && gpu.screen.vres == 480) {
+    const int x = gpu_unai.DrawingArea[0], y = gpu_unai.DrawingArea[1];
+    const int in_display =
+      (uint32_t)(x - gpu.screen.x) < (uint32_t)gpu.screen.w &&
+      (uint32_t)(y - gpu.screen.y) < (uint32_t)gpu.screen.h;
+    if (in_display || gpu_unai.DrawingArea[3] - y > 256)
+      m |= 1;
+  }
+  gpu_unai.ilace_mask = m;
+}
+
 static void gpuGP0Cmd_0xEx(gpu_unai_t &gpu_unai, uint32_t cmd_word)
 {
   // Assume incoming GP0 command is 0xE1..0xE6, convert to 1..6
@@ -193,12 +214,14 @@ static void gpuGP0Cmd_0xEx(gpu_unai_t &gpu_unai, uint32_t cmd_word)
       // GP0(E3h) - Set Drawing Area top left (X1,Y1)
       gpu_unai.DrawingArea[0] = cmd_word         & 0x3FF;
       gpu_unai.DrawingArea[1] = (cmd_word >> 10) & 0x3FF;
+      update_ilace_mask();
     } break;
 
     case 4: {
       // GP0(E4h) - Set Drawing Area bottom right (X2,Y2)
       gpu_unai.DrawingArea[2] = (cmd_word         & 0x3FF) + 1;
       gpu_unai.DrawingArea[3] = ((cmd_word >> 10) & 0x3FF) + 1;
+      update_ilace_mask();
     } break;
 
     case 5: {
@@ -225,7 +248,7 @@ int do_cmd_list(unsigned int *list, int list_len, int *last_cmd)
 
   //TODO: set ilace_mask when resolution changes instead of every time,
   // eliminate #ifdef below.
-  gpu_unai.ilace_mask = gpu_unai.config.ilace_force;
+  update_ilace_mask();
 
 #ifdef HAVE_PRE_ARMV7 /* XXX */
   gpu_unai.ilace_mask |= gpu.status.interlace;

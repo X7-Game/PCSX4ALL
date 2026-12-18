@@ -27,6 +27,9 @@
 #include "port.h"
 #include "plugin_lib.h"
 #include "gpu/gpulib/gpu.h"
+#ifdef GPU_UNAI
+#include "gpu/gpu_unai/gpu.h"
+#endif
 #include "x7_hw.h"
 #include "x7_bench.h"
 
@@ -165,6 +168,25 @@ static const uint8_t *vram_line(int x0, int y0, int sy, int line_bytes)
 	return (const uint8_t *)row + x0 * 2;
 }
 
+/* 'half480' (gpu_unai draws only the even VRAM lines of a 480-line frame
+ * buffer): the displayed line to read for picture line sy, the even VRAM
+ * line of its pair. Else sy itself. */
+static int half480_on(void)
+{
+#ifdef GPU_UNAI
+	return gpu_unai_config_ext.half480 && gpu.screen.vres == 480;
+#else
+	return 0;
+#endif
+}
+
+static inline int src_line(int y0, int sy, int half)
+{
+	if (half && ((y0 + sy) & 1))
+		sy = sy > 0 ? sy - 1 : sy + 1;
+	return sy;
+}
+
 /* X7_BENCH_SHOTS: the displayed picture as a PPM, at the PS1's own size */
 static void bench_shot(const char *path)
 {
@@ -172,6 +194,7 @@ static void bench_shot(const char *path)
 	const int rgb24 = gpu.status.rgb24;
 	const int line_bytes = rgb24 ? w * 3 : w * 2;
 	int h = gpu.screen.h, y, i;
+	const int half = half480_on();
 	uint8_t line[1024 * 3];
 	FILE *f;
 
@@ -181,7 +204,7 @@ static void bench_shot(const char *path)
 		return;
 	fprintf(f, "P6\n%d %d\n255\n", w, h);
 	for (y = 0; y < h; y++) {
-		const uint8_t *s8 = vram_line(x0, y0, y, line_bytes);
+		const uint8_t *s8 = vram_line(x0, y0, src_line(y0, y, half), line_bytes);
 
 		if (rgb24) {
 			memcpy(line, s8, w * 3);	/* R, G, B */
@@ -210,6 +233,7 @@ void vout_update(void)
 	const int vres = gpu.screen.vres;  /* 240, 256 or 480 */
 	const int rgb24 = gpu.status.rgb24;
 	const int bgr = x7_fb_bgr;
+	const int half = half480_on();     /* only even VRAM lines drawn */
 	int h = gpu.screen.h;              /* lines displayed */
 	int out_h, top, r, last_sy = -1;
 	unsigned int acc = 0, step;
@@ -244,12 +268,17 @@ void vout_update(void)
 	 * even sizes, upscaling only */
 	if (x7_fb_hwscale && w <= X7_FB_W) {
 		int sw = w & ~1, sh = h & ~1, oh = out_h & ~1;
-		int sharp = (sw * 2 == X7_FB_W || sw == X7_FB_W) && (oh == 2 * sh || oh == sh);
+		int sharp;
+
+		if (half)		/* the display doubles each drawn line */
+			sh = (h / 2) & ~1;
+		sharp = (sw * 2 == X7_FB_W || sw == X7_FB_W) && (oh == 2 * sh || oh == sh);
 
 		if (sw >= 16 && sh >= 16 && sh <= oh &&
 		    x7_scale(sw, sh, X7_FB_W, oh, sharp) == 0) {
 			for (r = 0; r < sh; r++) {
-				const uint8_t *s8 = vram_line(x0, y0, r, line_bytes);
+				const uint8_t *s8 = vram_line(x0, y0,
+					half ? src_line(y0, 2 * r, 1) : r, line_bytes);
 
 				if (rgb24)
 					native_line24(s8, sw, bgr);
@@ -282,7 +311,7 @@ void vout_update(void)
 	}
 
 	for (r = 0; r < out_h; r++, acc += step) {
-		int sy = (int)(acc >> 16);
+		int sy = src_line(y0, (int)(acc >> 16), half);
 
 		if (sy != last_sy) {
 			const uint8_t *s8 = vram_line(x0, y0, sy, line_bytes);

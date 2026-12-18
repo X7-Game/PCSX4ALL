@@ -1616,6 +1616,31 @@ static char *interlace_show()
 	return buf;
 }
 
+#ifdef USE_GPULIB
+/* X7 Game: 480-line video modes (Tekken 3, Bloody Roar II, ...) drawn at
+ * half the lines, each shown twice: about half the drawing work */
+static int half480_alter(uint32_t keys)
+{
+	if (keys & KEY_RIGHT)
+		gpu_unai_config_ext.half480 = 1;
+	else if (keys & KEY_LEFT)
+		gpu_unai_config_ext.half480 = 0;
+	return 0;
+}
+
+static char *half480_show()
+{
+	static char buf[16];
+	sprintf(buf, "%s", gpu_unai_config_ext.half480 ? "half" : "full");
+	return buf;
+}
+
+static void half480_hint()
+{
+	port_printf(2 * 8, 10 * 8, "Faster 480-line games, less detail");
+}
+#endif
+
 static int dithering_alter(uint32_t keys)
 {
 	if (keys & KEY_RIGHT) {
@@ -1730,6 +1755,7 @@ static int gpu_settings_defaults()
 	gpu_unai_config_ext.frameskip_count = 0;
 #endif
 	gpu_unai_config_ext.ilace_force = 0;
+	gpu_unai_config_ext.half480 = 1;
 	gpu_unai_config_ext.pixel_skip = 1;
 	gpu_unai_config_ext.lighting = 1;
 	gpu_unai_config_ext.fast_lighting = 1;
@@ -1756,6 +1782,9 @@ static MENUITEM gui_GPUSettingsItems[] = {
 	{(char *)"NTSC Resolution Fix  ", NULL, &ntsc_fix_alter, &ntsc_fix_show, NULL},
 #endif
 	{(char *)"Interlace            ", NULL, &interlace_alter, &interlace_show, NULL},
+#ifdef USE_GPULIB
+	{(char *)"Hi-res lines         ", NULL, &half480_alter, &half480_show, half480_hint},
+#endif
 	{(char *)"Dithering            ", NULL, &dithering_alter, &dithering_show, NULL},
 	{(char *)"Lighting             ", NULL, &lighting_alter, &lighting_show, NULL},
 	{(char *)"Fast lighting        ", NULL, &fast_lighting_alter, &fast_lighting_show, NULL},
