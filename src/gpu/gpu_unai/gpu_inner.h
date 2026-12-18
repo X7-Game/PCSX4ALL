@@ -24,6 +24,11 @@
 
 ///////////////////////////////////////////////////////////////////////////////
 //  Option Masks (CF template paramter)
+// Texel prefetch distance in pixels for textured polygon spans (0: off)
+#ifndef GPU_UNAI_TEX_PREFETCH
+#define GPU_UNAI_TEX_PREFETCH 0
+#endif
+
 #define  CF_LIGHT     ((CF>> 0)&1) // Lighting
 #define  CF_BLEND     ((CF>> 1)&1) // Blending
 #define  CF_MASKCHECK ((CF>> 2)&1) // Mask bit check
@@ -575,8 +580,29 @@ endpolynotextgou:
 			}
 		}
 
+		// Texel prefetch, GPU_UNAI_TEX_PREFETCH pixels ahead. VRAM rows are
+		// 2048 bytes apart, so on a cache of 8 KB ways a texture column's rows
+		// share a handful of sets and a span that walks across rows misses on
+		// almost every texel; the misses overlap when asked for early.
+		const uint32_t PF = GPU_UNAI_TEX_PREFETCH;
+		uint32_t pf_u, pf_v;
+		if (PF) {
+			pf_u = (l_u + l_u_inc * PF) & l_u_msk;
+			pf_v = (l_v + l_v_inc * PF) & l_v_msk;
+		}
+
 		do
 		{
+			if (PF) {
+				const uint8_t *pfa;
+				if (CF_TEXTMODE==1) pfa = (const uint8_t*)TBA_ + ((pf_v<<1)&(0xff<<11)) + (pf_u>>11);
+				if (CF_TEXTMODE==2) pfa = (const uint8_t*)TBA_ + ((pf_v<<1)&(0xff<<11)) + (pf_u>>10);
+				if (CF_TEXTMODE==3) pfa = (const uint8_t*)(TBA_ + (pf_u>>10) + (pf_v&(0xff<<10)));
+				__builtin_prefetch(pfa);
+				pf_u = (pf_u + l_u_inc) & l_u_msk;
+				pf_v = (pf_v + l_v_inc) & l_v_msk;
+			}
+
 			if (CF_BLITMASK) { if ((bMsk>>((((uintptr_t)pDst)>>1)&7))&1) goto endpolytext; }
 			if (CF_MASKCHECK || CF_BLEND) { uDst = *pDst; }
 			if (CF_MASKCHECK) if (uDst&0x8000) { goto endpolytext; }

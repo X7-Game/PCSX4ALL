@@ -120,6 +120,11 @@ endif
 # GPULIB from PCSX Rearmed with gpu_unai; the video output (vout_*) is the
 # port's own (src/port/r36sx/vout_x7.c) instead of gpulib/vout_port.c
 CFLAGS += -DUSE_GPULIB
+
+# gpu_unai: prefetch the texel 4 pixels ahead in textured polygon spans
+# (VRAM's 2 KB rows alias in the 74K's 8 KB cache ways). 3 and 4 were best
+# on the R36SX, 2 and 8 slower; see gpu_inner.h.
+CFLAGS += -DGPU_UNAI_TEX_PREFETCH=4
 OBJS += obj/gpu/$(GPU)/gpulib_if.o obj/gpu/gpulib/gpu.o
 
 # Port: main, settings, buttons, screen, frontend command channel
