@@ -160,6 +160,12 @@ void pl_frame_limit(void)
 		pl_data.dynarec_active_vsyncs = 0;
 	}
 	pl_data.dynarec_compiled = false;
+
+	// Only auto-frameskip follows the clock: gpulib skips a frame whenever
+	// the advice is set, so 'off' (0) and a fixed frameskip (1..3) still
+	// skipped frames on their own when the emulator fell behind. (X7 Game)
+	if (Config.FrameSkip != FRAMESKIP_AUTO)
+		pl_data.fskip_advice = false;
 }
 
 void pl_init(void)
