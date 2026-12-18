@@ -141,6 +141,11 @@ OBJS += obj/spu/$(SPU)/spu.o obj/spu/$(SPU)/dma.o obj/spu/$(SPU)/freeze.o \
 	obj/spu/$(SPU)/registers.o obj/spu/$(SPU)/alsa.o
 obj/spu/$(SPU)/out.o: CFLAGS += -DHAVE_ALSA
 
+# The 74Kc has the DSP ASE rev 2 (/proc/cpuinfo: dsp dsp2) and the kernel saves
+# its state. With it GCC accumulates the GTE's 64-bit sums of products with
+# madd in HI/LO instead of adding 64-bit values from 32-bit halves.
+obj/gte.o: CFLAGS += -mdspr2
+
 ifeq ($(SUPPORT_CHD),1)
 OBJDIRS += obj/libchdr obj/libchdr/deps/lzma-19.00/src obj/libchdr/src
 CFLAGS += -DHAVE_CHD -D_7ZIP_ST -Isrc/libchdr/include/libchdr \
