@@ -193,10 +193,11 @@ static inline bool fill_half_lines(PtrUnion packet)
 //  bytes apart in VRAM, so its 32 KB of texels span 512 KB: on a cache with
 //  8 KB ways a texture column's rows share a few sets, and the page needs
 //  128 TLB pages. The packed copy keeps them 128 bytes apart.
-//  A copy stays valid until VRAM under its page is written: by drawing (only
-//  ever inside the drawing area), fills, VRAM copies, uploads or a loaded
-//  state. Pages the drawing area overlaps are invalidated when it is set and
-//  never packed while it stays set, so render-to-texture keeps reading VRAM.
+//  VRAM under a page is written by drawing (only ever inside the drawing
+//  area), fills, VRAM copies, uploads and loaded states. Pages the drawing
+//  area overlaps are invalidated when it is set and never packed while it
+//  stays set, so render-to-texture keeps reading VRAM. The other writes
+//  copy what they wrote into the packed copies they touch (tex4_written).
 static uint8_t tex4_pages[32][256 * 128] __attribute__((aligned(64)));
 static uint32_t tex4_valid;     // packed copy matches VRAM
 static uint32_t tex4_draw;      // pages the drawing area overlaps
@@ -218,16 +219,34 @@ static inline uint32_t tex4_rect_mask(int x0, int y0, int x1, int y1)
   return m;
 }
 
-// VRAM rectangle written; anything that reaches past an edge (and may wrap)
-//  invalidates every page
-static inline void tex4_dirty(int x, int y, int w, int h)
+// VRAM rectangle just written (an upload, a fill or a VRAM copy): bring the
+//  written part of every packed copy it touches up to date instead of
+//  dropping the copy, which would cost a whole 32 KB page on the next use
+//  (games that stream small textures into a page every frame). Anything that
+//  reaches past an edge invalidates every page.
+static unsigned long tex4_refreshes, tex4_refresh_px;
+static void tex4_written(int x, int y, int w, int h)
 {
   if (w <= 0 || h <= 0)
     return;
-  if (x < 0 || y < 0 || x + w > 1024 || y + h > 512)
+  if (x < 0 || y < 0 || x + w > 1024 || y + h > 512) {
     tex4_valid = 0;
-  else
-    tex4_valid &= ~tex4_rect_mask(x, y, x + w, y + h);
+    return;
+  }
+  uint32_t m = tex4_rect_mask(x, y, x + w, y + h) & tex4_valid;
+  while (m) {
+    const int slot = __builtin_ctz(m);
+    m &= m - 1;
+    const int px = (slot & 15) << 6, py = (slot >> 4) << 8;
+    const int x0 = x > px ? x : px, x1 = x + w < px + 64 ? x + w : px + 64;
+    const int y0 = y > py ? y : py, y1 = y + h < py + 256 ? y + h : py + 256;
+    uint8_t *dst = tex4_pages[slot] + (y0 - py) * 128 + (x0 - px) * 2;
+    const uint16_t *src = gpu_unai.vram + y0 * 1024 + x0;
+    for (int r = y0; r < y1; r++, dst += 128, src += 1024)
+      memcpy(dst, src, (x1 - x0) * 2);
+    tex4_refreshes++;
+    tex4_refresh_px += (x1 - x0) * (y1 - y0);
+  }
 }
 
 static inline void tex4_set_draw_area(void)
@@ -295,8 +314,8 @@ static void tex4_init(void)
 extern "C" void x7_tex4_report(void)
 {
   if (tex4_check || getenv("X7_TEX4_STATS"))
-    fprintf(stderr, "[X7 tex4] on=%d packs=%lu checks=%lu stale=%lu\n",
-            tex4_on, tex4_packs, tex4_checks, tex4_stale);
+    fprintf(stderr, "[X7 tex4] on=%d packs=%lu refreshes=%lu refresh_px=%lu checks=%lu stale=%lu\n",
+            tex4_on, tex4_packs, tex4_refreshes, tex4_refresh_px, tex4_checks, tex4_stale);
 }
 
 static void gpuGP0Cmd_0xEx(gpu_unai_t &gpu_unai, uint32_t cmd_word)
@@ -411,8 +430,8 @@ int do_cmd_list(unsigned int *list, int list_len, int *last_cmd)
         if (y < 0) y = 0;
         if (x1 > 1024) x1 = 1024;
         if (y1 > 512) y1 = 512;
-        tex4_dirty(x, y, x1 - x, y1 - y);
         gpuClearImage(packet, fill_half_lines(packet));
+        tex4_written(x, y, x1 - x, y1 - y);
       } break;
 
       case 0x20:
@@ -737,8 +756,8 @@ int do_cmd_list(unsigned int *list, int list_len, int *last_cmd)
       } break;
 
       case 0x80:          //  vid -> vid
-        tex4_dirty(packet.U2[4] & 1023, packet.U2[5] & 511, packet.U2[6], packet.U2[7]);
         gpuMoveImage(packet);
+        tex4_written(packet.U2[4] & 1023, packet.U2[5] & 511, packet.U2[6], packet.U2[7]);
         break;
 
 #ifdef TEST
@@ -781,7 +800,7 @@ void renderer_sync_ecmds(uint32_t *ecmds)
 
 void renderer_update_caches(int x, int y, int w, int h)
 {
-  tex4_dirty(x, y, w, h);
+  tex4_written(x, y, w, h);
 }
 
 void renderer_flush_queues(void)
