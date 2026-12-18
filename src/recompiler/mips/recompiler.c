@@ -712,7 +712,7 @@ __asm__ __volatile__ (
 "addiu $sp, $sp, -frame_size                  \n"
 
 // Store const block return address at fixed location in stack frame
-"la    $t0, loop%=                            \n"
+"la    $t0, block_return%=                    \n"
 "sw    $t0, f_off_block_ret_addr($sp)         \n"
 
 // Load $v0 once with psxRegs.pc, blocks will assign new value when returning
@@ -753,6 +753,7 @@ __asm__ __volatile__ (
 // Infinite loop, blocks return here
 "loop%=:                                      \n"
 "lw    $t3, %[psxRegs_cycle_off]($fp)         \n" // $t3 = psxRegs.cycle
+"loop_from_block%=:                           \n"
 "lui   $t1, %%hi(%[psxRecLUT])                \n"
 "srl   $t2, $v0, 16                           \n"
 "sll   $t2, $t2, 2                            \n" // sizeof() psxRecLUT[] elements is 4
@@ -778,10 +779,16 @@ __asm__ __volatile__ (
 "beqz  $t0, recompile_block%=                 \n"
 "sw    $v0, %[psxRegs_pc_off]($fp)            \n" // <BD> Use BD slot to store new psxRegs.pc val
 
-// Execute already-compiled block. It will return at top of loop.
+// Execute already-compiled block. Entered with 'jalr', so the CPU's return
+// prediction stack holds the address its closing 'jr $ra' goes back to (the
+// same address is at 16($sp) for blocks that call C code and reload $ra).
+// With 'jr' every block return was a mispredicted jump. (X7 Game)
 "execute_block%=:                             \n"
-"jr    $t0                                    \n"
-"lw    $ra, 16($sp)                           \n" // <BD> Load block return address
+"jalr  $ra, $t0                               \n"
+"nop                                          \n" // <BD>
+"block_return%=:                              \n"
+"b     loop_from_block%=                      \n" // Back to the loop, after its first..
+"lw    $t3, %[psxRegs_cycle_off]($fp)         \n" // <BD> ..instruction, done here
 
 ////////////////////////////
 //     NON-LOOP CODE:     //
@@ -877,7 +884,7 @@ __asm__ __volatile__ (
 "addiu $sp, $sp, -frame_size                  \n"
 
 // Store const block return address at fixed location in stack frame
-"la    $t0, loop%=                            \n"
+"la    $t0, block_return%=                    \n"
 "sw    $t0, f_off_block_ret_addr($sp)         \n"
 
 // Load $v0 once with psxRegs.pc, blocks will assign new value when returning
@@ -918,6 +925,7 @@ __asm__ __volatile__ (
 // Infinite loop, blocks return here
 "loop%=:                                      \n"
 "lw    $t3, %[psxRegs_cycle_off]($fp)         \n" // $t3 = psxRegs.cycle
+"loop_from_block%=:                           \n"
 "lw    $t4, %[psxRegs_io_cycle_ctr_off]($fp)  \n" // $t4 = psxRegs.io_cycle_counter
 
 // The block ptrs are mapped virtually to address space allowing lower
@@ -947,10 +955,16 @@ __asm__ __volatile__ (
 "beqz  $t0, recompile_block%=                 \n"
 "sw    $v0, %[psxRegs_pc_off]($fp)            \n" // <BD> Use BD slot to store new psxRegs.pc val
 
-// Execute already-compiled block. It will return at top of loop.
+// Execute already-compiled block. Entered with 'jalr', so the CPU's return
+// prediction stack holds the address its closing 'jr $ra' goes back to (the
+// same address is at 16($sp) for blocks that call C code and reload $ra).
+// With 'jr' every block return was a mispredicted jump. (X7 Game)
 "execute_block%=:                             \n"
-"jr    $t0                                    \n"
-"lw    $ra, 16($sp)                           \n" // <BD> Load block return address
+"jalr  $ra, $t0                               \n"
+"nop                                          \n" // <BD>
+"block_return%=:                              \n"
+"b     loop_from_block%=                      \n" // Back to the loop, after its first..
+"lw    $t3, %[psxRegs_cycle_off]($fp)         \n" // <BD> ..instruction, done here
 
 ////////////////////////////
 //     NON-LOOP CODE:     //
