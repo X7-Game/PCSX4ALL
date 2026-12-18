@@ -18,8 +18,29 @@
  *   X7_BENCH_PROFILE=FILE sample the program counter (and $ra) at
  *                         X7_BENCH_PROFILE_HZ (default 1000) during the
  *                         timed frames and write them to FILE
+ *   X7_BENCH_INPUT=SCRIPT buttons to press, by frame (see below); default
+ *                         none: the pad reads as nothing pressed
+ *   X7_BENCH_INPUT_FILE=F the same script read from a file
+ *   X7_BENCH_SHOTS=F,F,.. write the picture shown at these frames (the first
+ *   X7_BENCH_SHOT_EVERY=N drawn frame from there) to X7_BENCH_SHOT_DIR as
+ *                         shot-FFFFFF.ppm; or every N frames
  *
- * No frame limit, no input (the pad reads as nothing pressed), no settings
+ * The input script: items separated by commas, spaces or new lines, '#' to
+ * the end of a line is a comment. Each item is FRAMES:KEYS[:LEN]:
+ *
+ *   600:start          START held for 6 frames from frame 600
+ *   600:start:2        ... for 2 frames
+ *   900-1500:right     RIGHT held from frame 900 up to 1500
+ *   2000/60:cross:4    from 2000 on, CROSS for 4 frames every 60 frames
+ *   2000-4000/60:cross:4   the same, up to frame 4000
+ *
+ * KEYS: one or more of start select cross circle square triangle up down
+ * left right l1 r1 l2 r2 l3 r3, joined with '+'. Frames count emulated
+ * vsyncs from the start (from the state load with X7_BENCH_STATE), the
+ * same frame numbers as X7_BENCH_HASH_EVERY and X7_BENCH_SEG, so a script
+ * plays the same way every run and the hashes still compare.
+ *
+ * No frame limit, no input unless scripted, no settings
  * or memory cards written at the end: the process leaves with _exit()
  * after one line on stderr:
  *
@@ -65,6 +86,23 @@ static long bench_frames, bench_warmup = 60;
 static long bench_load_at = 1, load_wait;	/* X7_BENCH_LOAD_AT */
 static long hash_every;			/* X7_BENCH_HASH_EVERY */
 static long seg_every;			/* X7_BENCH_SEG */
+
+/* the input script */
+struct in_item {
+	long from, to;		/* frames [from, to) */
+	long period, len;	/* period 0: held all of [from, to) */
+	uint16_t keys;		/* pad bits, 1 = pressed */
+};
+#define MAX_INPUT 1024
+static struct in_item input[MAX_INPUT];
+static int n_input;
+
+/* screenshots */
+#define MAX_SHOTS 64
+static long shots[MAX_SHOTS];
+static int n_shots, next_shot;
+static long shot_every, shot_last = -1;
+static const char *shot_dir;
 static struct timespec seg_t0;
 static long seg_drawn0;
 static int bench_frameskip = 0;
@@ -362,6 +400,175 @@ static long env_long(const char *name, long def, long lo, long hi)
 	return n;
 }
 
+static const struct { const char *name; int bit; } key_names[] = {
+	/* the PS1 pad's bits (port.c's DKEY_*) */
+	{ "select", 0 }, { "l3", 1 }, { "r3", 2 }, { "start", 3 },
+	{ "up", 4 }, { "right", 5 }, { "down", 6 }, { "left", 7 },
+	{ "l2", 8 }, { "r2", 9 }, { "l1", 10 }, { "r1", 11 },
+	{ "triangle", 12 }, { "circle", 13 }, { "cross", 14 }, { "square", 15 },
+};
+
+static void input_fail(const char *what, const char *item)
+{
+	fprintf(stderr, "[X7 bench] bad input script (%s): %s\n", what, item);
+	_exit(2);
+}
+
+static void input_item(char *it)
+{
+	struct in_item in = { 0, 0, 0, 6, 0 };
+	char *range = it, *keys, *len, *end, *k;
+	long f;
+
+	keys = strchr(it, ':');
+	if (!keys)
+		input_fail("no ':'", it);
+	*keys++ = '\0';
+	len = strchr(keys, ':');
+	if (len) {
+		*len++ = '\0';
+		in.len = strtol(len, &end, 10);
+		if (*end || in.len < 1)
+			input_fail("length", len);
+	}
+	f = strtol(range, &end, 10);
+	if (end == range || f < 0)
+		input_fail("frame", range);
+	in.from = f;
+	in.to = -1;
+	if (*end == '-') {
+		range = end + 1;
+		in.to = strtol(range, &end, 10);
+		if (end == range || in.to <= in.from)
+			input_fail("range", range);
+	}
+	if (*end == '/') {
+		range = end + 1;
+		in.period = strtol(range, &end, 10);
+		if (end == range || in.period < 1)
+			input_fail("period", range);
+		if (in.to < 0)
+			in.to = 0x7fffffffL;
+	} else if (in.to < 0) {
+		in.to = in.from + in.len;	/* one press */
+	}
+	if (*end)
+		input_fail("frames", range);
+	for (k = strtok(keys, "+"); k; k = strtok(NULL, "+")) {
+		size_t i;
+
+		for (i = 0; i < sizeof(key_names) / sizeof(key_names[0]); i++)
+			if (!strcmp(k, key_names[i].name))
+				break;
+		if (i == sizeof(key_names) / sizeof(key_names[0]))
+			input_fail("key", k);
+		in.keys |= 1u << key_names[i].bit;
+	}
+	if (n_input == MAX_INPUT)
+		input_fail("too many items", it);
+	input[n_input++] = in;
+}
+
+static void input_parse(char *text)
+{
+	char *line, *save_line, *it, *save_it;
+
+	for (line = strtok_r(text, "\n", &save_line); line;
+	     line = strtok_r(NULL, "\n", &save_line)) {
+		char *hash = strchr(line, '#');
+
+		if (hash)
+			*hash = '\0';
+		for (it = strtok_r(line, ", \t\r", &save_it); it;
+		     it = strtok_r(NULL, ", \t\r", &save_it))
+			input_item(it);
+	}
+}
+
+static void input_init(void)
+{
+	const char *v = getenv("X7_BENCH_INPUT");
+	char *text = NULL;
+
+	if (v && *v) {
+		text = strdup(v);
+	} else if ((v = getenv("X7_BENCH_INPUT_FILE")) && *v) {
+		FILE *f = fopen(v, "r");
+		long n;
+
+		if (!f || fseek(f, 0, SEEK_END) || (n = ftell(f)) < 0 ||
+		    fseek(f, 0, SEEK_SET) || !(text = calloc(1, n + 1)) ||
+		    fread(text, 1, n, f) != (size_t)n) {
+			fprintf(stderr, "[X7 bench] cannot read %s\n", v);
+			_exit(2);
+		}
+		fclose(f);
+	}
+	if (text) {
+		input_parse(text);
+		free(text);
+	}
+}
+
+/* the pad for this frame: the PS1's active-low bits */
+uint16_t x7_bench_pad(void)
+{
+	uint16_t keys = 0;
+	int i;
+
+	if (bench_state)	/* the state is not loaded yet */
+		return 0xFFFF;
+	for (i = 0; i < n_input; i++) {
+		const struct in_item *in = &input[i];
+
+		if (frame_no < in->from || frame_no >= in->to)
+			continue;
+		if (in->period && (frame_no - in->from) % in->period >= in->len)
+			continue;
+		keys |= in->keys;
+	}
+	return (uint16_t)~keys;
+}
+
+static void shots_init(void)
+{
+	const char *v = getenv("X7_BENCH_SHOTS");
+
+	shot_dir = getenv("X7_BENCH_SHOT_DIR");
+	if (!shot_dir || !*shot_dir)
+		shot_dir = ".";
+	shot_every = env_long("X7_BENCH_SHOT_EVERY", 0, 0, 1000000);
+	while (v && *v && n_shots < MAX_SHOTS) {
+		char *end;
+		long f = strtol(v, &end, 10);
+
+		if (end == v || f < 0 || (*end && *end != ','))
+			input_fail("X7_BENCH_SHOTS", v);
+		shots[n_shots++] = f;
+		v = *end ? end + 1 : end;
+	}
+}
+
+/* Called for each drawn frame: a file name when this one is to be kept */
+int x7_bench_shot_due(char *path, size_t size)
+{
+	long f = -1;
+
+	if (bench_state)
+		return 0;
+	while (next_shot < n_shots && shots[next_shot] <= frame_no)
+		f = shots[next_shot++];
+	if (f < 0 && shot_every &&
+	    (shot_last < 0 || frame_no / shot_every != shot_last / shot_every) &&
+	    frame_no >= shot_every)
+		f = frame_no;
+	if (f < 0)
+		return 0;
+	shot_last = frame_no;
+	snprintf(path, size, "%s/shot-%06ld.ppm", shot_dir, frame_no);
+	return 1;
+}
+
 void x7_bench_init(void)
 {
 	const char *v;
@@ -382,6 +589,8 @@ void x7_bench_init(void)
 	bench_state = (v && *v) ? v : NULL;
 	v = getenv("X7_BENCH_PROFILE");
 	prof_path = (v && *v) ? v : NULL;
+	input_init();
+	shots_init();
 	ev_open();
 }
 

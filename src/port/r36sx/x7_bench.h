@@ -12,6 +12,9 @@
 #ifndef X7_BENCH_H
 #define X7_BENCH_H
 
+#include <stddef.h>
+#include <stdint.h>
+
 extern int x7_bench_on;		/* X7_BENCH_FRAMES was given */
 extern int x7_bench_present;	/* draw to the screen (X7_BENCH_PRESENT=1) */
 
@@ -25,5 +28,9 @@ void x7_bench_start(void);
 void x7_bench_frame(void);
 /* a frame reached vout_update (drawn, not skipped) */
 void x7_bench_drawn(void);
+/* the pad for this frame from X7_BENCH_INPUT (active low; 0xFFFF: none) */
+uint16_t x7_bench_pad(void);
+/* a drawn frame: nonzero and a file name when X7_BENCH_SHOTS wants it */
+int x7_bench_shot_due(char *path, size_t size);
 
 #endif

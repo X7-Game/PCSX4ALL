@@ -934,9 +934,10 @@ void pad_update()
 
 	check_quit();
 
-	/* a benchmark: nothing pressed, no frontend commands, no menu */
+	/* a benchmark: the scripted buttons only (X7_BENCH_INPUT), no frontend
+	 * commands, no menu */
 	if (x7_bench_on) {
-		pad1 = 0xFFFF;
+		pad1 = x7_bench_pad();
 		return;
 	}
 

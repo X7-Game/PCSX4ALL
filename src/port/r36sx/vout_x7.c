@@ -165,6 +165,43 @@ static const uint8_t *vram_line(int x0, int y0, int sy, int line_bytes)
 	return (const uint8_t *)row + x0 * 2;
 }
 
+/* X7_BENCH_SHOTS: the displayed picture as a PPM, at the PS1's own size */
+static void bench_shot(const char *path)
+{
+	const int x0 = gpu.screen.x, y0 = gpu.screen.y, w = gpu.screen.hres;
+	const int rgb24 = gpu.status.rgb24;
+	const int line_bytes = rgb24 ? w * 3 : w * 2;
+	int h = gpu.screen.h, y, i;
+	uint8_t line[1024 * 3];
+	FILE *f;
+
+	if (h > gpu.screen.vres)
+		h = gpu.screen.vres;
+	if (w <= 0 || w > 1024 || h <= 0 || !(f = fopen(path, "wb")))
+		return;
+	fprintf(f, "P6\n%d %d\n255\n", w, h);
+	for (y = 0; y < h; y++) {
+		const uint8_t *s8 = vram_line(x0, y0, y, line_bytes);
+
+		if (rgb24) {
+			memcpy(line, s8, w * 3);	/* R, G, B */
+		} else {
+			const uint16_t *s16 = (const uint16_t *)s8;
+
+			for (i = 0; i < w; i++) {
+				unsigned p = s16[i];
+				unsigned r = p & 31, g = (p >> 5) & 31, b = (p >> 10) & 31;
+
+				line[i * 3] = (r << 3) | (r >> 2);
+				line[i * 3 + 1] = (g << 3) | (g >> 2);
+				line[i * 3 + 2] = (b << 3) | (b >> 2);
+			}
+		}
+		fwrite(line, 1, w * 3, f);
+	}
+	fclose(f);
+}
+
 void vout_update(void)
 {
 	const int x0 = gpu.screen.x;
@@ -180,7 +217,11 @@ void vout_update(void)
 	const int line_bytes = rgb24 ? w * 3 : w * 2;
 
 	if (x7_bench_on) {
+		char shot[256];
+
 		x7_bench_drawn();
+		if (x7_bench_shot_due(shot, sizeof(shot)))
+			bench_shot(shot);
 		if (!x7_bench_present)
 			return;
 	}
