@@ -600,6 +600,10 @@ endpolynotextgou:
 			if (CF_TEXTMODE==2) pf_d += du >> 10;
 			if (CF_TEXTMODE==3) pf_d += (du >> 10) * 2;
 		}
+#if defined(__mips_dsp) && (__mips_isa_rev >= 2)
+		// 4-bit: prefetch base, so the loop prefetches base + texel offset
+		const uint8_t* TBA4pf_; if (CF_TEXTMODE==1) TBA4pf_ = TBA4_ + pf_d;
+#endif
 
 		do
 		{
@@ -612,11 +616,32 @@ endpolynotextgou:
 			if (CF_TEXTMODE==1) {  //  4bpp (CLUT)
 				uint32_t tu=(l_u>>10);
 				uint32_t tv=(l_v>>10)<<rs4;  // l_v stays below 256<<10 (v_msk)
+#if defined(__mips_dsp) && (__mips_isa_rev >= 2)
+				// The DSP ASE's indexed loads take base + index without
+				// an add: lbux for the texel byte, lhx for the CLUT entry.
+				// lhx sign-extends, so the zero test is on the 32-bit value
+				// (zero only if the entry is) and uSrc keeps the low half.
+				const uint32_t off = tv + (tu>>1);
+				uint32_t rgb, c;
+				if (PF) __asm__ ("prefx 6, %0(%1)" : : "r" (off), "r" (TBA4pf_));
+				// what each load reads, so stores can't move across it:
+				// a 4-bit page (packed or VRAM) and a 16-entry CLUT
+				__asm__ ("lbux %0, %1(%2)" : "=r" (rgb)
+				         : "r" (off), "r" (TBA4_),
+				           "m" (*(const uint8_t (*)[256 * 2048])TBA4_));
+				const uint32_t ci = ((rgb>>((tu&1)<<2))&0xf) << 1;
+				__asm__ ("lhx %0, %1(%2)" : "=r" (c)
+				         : "r" (ci), "r" (CBA_),
+				           "m" (*(const uint16_t (*)[16])CBA_));
+				if (!c) goto endpolytext;
+				uSrc = c;
+#else
 				const uint8_t *tp = TBA4_ + tv + (tu>>1);
 				if (PF) __builtin_prefetch(tp + pf_d);
 				uint8_t rgb=*tp;
 				uSrc=CBA_[(rgb>>((tu&1)<<2))&0xf];
 				if (!uSrc) goto endpolytext;
+#endif
 			}
 			if (CF_TEXTMODE==2) {  //  8bpp (CLUT)
 				const uint8_t *tp = (const uint8_t*)TBA_ + (l_u>>10) + ((l_v<<1)&(0xff<<11));
