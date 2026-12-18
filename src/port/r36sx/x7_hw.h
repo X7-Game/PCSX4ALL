@@ -105,10 +105,20 @@ void x7_input_init(int wait_ms);
 void x7_input_shutdown(void);
 /* Reads the pending input events; returns the X7B_* bits held now. */
 uint32_t x7_input_poll(void);
-/* Sleeps until an input event (or timeout_ms; -1: no timeout, but at most
- * 1 s while the virtual pad is missing; a signal also wakes it), then does
+/* Sleeps until an input event, a readable extra_fd (the frontend's command
+ * FIFO; -1 for none), or timeout_ms (-1: no timeout, but at most 1 s while
+ * the virtual pad is missing; a signal also wakes it), then does
  * x7_input_poll(). */
-uint32_t x7_input_wait(int timeout_ms);
+uint32_t x7_input_wait(int timeout_ms, int extra_fd);
+
+/* Buttons held when the frontend gave the pad back were pressed for its
+ * menu, not for the game. *mask keeps them; each poll drops the ones that
+ * have been released since and hides the rest from the game. */
+static inline uint32_t x7_input_resume_mask(uint32_t held, uint32_t *mask)
+{
+	*mask &= held;
+	return held & ~*mask;
+}
 
 /* ------------------------------------------------------------- video out */
 

@@ -10,6 +10,17 @@
  * SELECT, START, D-pad. FN opens the menu (D-pad, A = confirm, B = back,
  * FN = back to the game; "Quit" returns to the game list).
  *
+ * With X7_EXTERNAL_MENU=1 in the environment the frontend that starts the
+ * game has a menu of its own: FN does nothing in the game and nothing in
+ * this menu either (B leaves it), so a tap of FN always belongs to the
+ * frontend. The frontend talks to the game over stdin, one command per
+ * line, read every frame without blocking while the game runs:
+ * SAVE_STATE_SLOT <n>, LOAD_STATE_SLOT <n> (slots 0..9), MENU_TOGGLE (open
+ * this menu) and CHEAT_SET <index> <0|1>. /run/x7-emu.info tells it the
+ * save state pattern and the cheat file, and /run/x7-emu.cheats the cheat
+ * list (M codes, which cannot be switched, are left out); both are
+ * rewritten when they change.
+ *
  * Paths (directories are created as needed):
  *   BIOS            $PCSX4ALL_BIOS_DIR   (default /share/bios)
  *   memory cards    $PCSX4ALL_SAVE_DIR/memcards (default /share/saves/psx)
@@ -39,6 +50,8 @@
 #include "cdrom_hacks.h"
 #include "sio.h"
 #include "x7_hw.h"
+#include "x7_atomic.h"
+#include "x7_cmd.h"
 
 #ifdef SPU_PCSXREARMED
 #include "spu/spu_pcsxrearmed/spu_config.h"		// To set spu-specific configuration
@@ -121,6 +134,14 @@ static void pcsx4all_exit(void)
 static void quit_now(void)
 {
 	printf("Quit requested, exiting.\n");
+
+	/* A save or load that was held back for a memory card write is not
+	 * lost on quit: the card is idle here (check_quit() waits for it,
+	 * up to 2 s), so the queue is drained. It stops at a card that is
+	 * still busy (its write is stuck past that grace), and is bounded
+	 * by what can be queued. */
+	x7_cmd_drain_states();
+
 	exit(0);
 }
 
@@ -578,12 +599,24 @@ void config_save()
 	fclose(f);
 }
 
+/* "<sstatesdir>/<CdromId>.<slot>.sav", or -1 when that does not fit: a cut
+ * name would silently save over another game's state instead of failing. */
+static int state_name(char *out, size_t size, int slot)
+{
+	int n = snprintf(out, size, "%s/%s.%d.sav", sstatesdir, CdromId, slot);
+
+	if (n < 0 || (size_t)n >= size)
+		return -1;
+	return 0;
+}
+
 // Returns 0: success, -1: failure
 int state_load(int slot)
 {
 	char savename[512];
-	sprintf(savename, "%s/%s.%d.sav", sstatesdir, CdromId, slot);
 
+	if (state_name(savename, sizeof(savename), slot) != 0)
+		return -1;
 	if (FileExists(savename)) {
 		return LoadState(savename);
 	}
@@ -591,16 +624,147 @@ int state_load(int slot)
 	return -1;
 }
 
-// Returns 0: success, -1: failure
 int state_save(int slot)
 {
 	char savename[512];
+	char tmpname[520];
 	int ret;
-	sprintf(savename, "%s/%s.%d.sav", sstatesdir, CdromId, slot);
 
-	ret = SaveState(savename);
+	if (state_name(savename, sizeof(savename), slot) != 0)
+		return -1;
+	/* written beside the slot and moved over it only when complete, so a
+	 * failed save never destroys the state that was there */
+	if (x7_atomic_tmpname(savename, tmpname, sizeof(tmpname)) != 0)
+		return -1;
+	/* a leftover of a crashed save must not be taken for the new one */
+	remove(tmpname);
+
+	ret = SaveState(tmpname);	/* SaveState() fsyncs and closes it */
+	if (ret < 0) {
+		remove(tmpname);
+		return ret;
+	}
+	if (x7_atomic_commit(tmpname, savename) != 0)
+		return -1;
 	sync();
-	return ret;
+	return 0;
+}
+
+/* ------------------------------------------------------- frontend channel */
+
+#define X7_INFO_FILE   "/run/x7-emu.info"
+#define X7_CHEATS_FILE "/run/x7-emu.cheats"
+
+/* the frontend's cheat list: entry->name starts with the on/M marker and a
+ * space ("  Infinite HP", "* Infinite HP", "M Foo"), so it starts at 2 */
+static int cheat_list_get(int index, int *on, const char **desc, void *arg)
+{
+	const cheat_t *ch = cheat_get();
+
+	(void)arg;
+	if (!ch || index < 0 || index >= ch->num_entries)
+		return -1;
+	/* M codes are always on and cannot be switched: nothing to show */
+	if (!x7_cmd_cheat_switchable(ch->entries[index].user_enabled))
+		return 1;
+	*on = ch->entries[index].user_enabled != 0;
+	*desc = ch->entries[index].name + 2;
+	return 0;
+}
+
+static void write_status_files(void)
+{
+	char pattern[MAXPATHLEN * 4 + 16];
+	char cheatfile[MAXPATHLEN * 2];
+	const char *state = NULL;
+	struct stat st;
+
+	/* the pattern state_save()/state_load() build their names from; a
+	 * newline in a path would split the line, so then there is no state
+	 * line at all */
+	if (x7_cmd_state_pattern(pattern, sizeof(pattern), sstatesdir,
+				 CdromId) == 0)
+		state = pattern;
+
+	/* the game's own cheat file, else the folder it would live in. A
+	 * newline in that path only costs the cheats= line, which
+	 * x7_cmd_write_info() drops; the state= line still goes out. */
+	snprintf(cheatfile, sizeof(cheatfile), "%s/%s.txt", cheatsdir, CdromId);
+	if (stat(cheatfile, &st) != 0)
+		snprintf(cheatfile, sizeof(cheatfile), "%s", cheatsdir);
+
+	x7_cmd_write_info(X7_INFO_FILE, "pcsx4all", state, cheatfile);
+	x7_cmd_write_cheats(X7_CHEATS_FILE, cheat_list_get, NULL);
+}
+
+/* a save or load the frontend asked for: state_save() and state_load()
+ * expect the game to be paused the way the menu pauses it. LoadState() then
+ * makes psxcounters.c skip the rest of the frame (see EmuUpdate() there). */
+static void run_state(int slot, int load, void *arg)
+{
+	(void)arg;
+	sioSyncMcds();
+	emu_running = false;
+	pl_pause();
+	if (load) {
+		if (state_load(slot) < 0)
+			printf("No save state in slot %d.\n", slot);
+	} else if (state_save(slot) < 0) {
+		printf("Save state to slot %d failed.\n", slot);
+	}
+	emu_running = true;
+	pl_resume();
+}
+
+static int state_busy(void *arg)
+{
+	(void)arg;
+	return sioMcdBusy();
+}
+
+static const struct x7_cmd_state_ops state_ops = {
+	state_busy, run_state, NULL
+};
+
+/* both wait while a memory card is being written, as the menu does */
+static void cmd_state_save(int slot)
+{
+	x7_cmd_queue_state(slot, 0, &state_ops);
+}
+
+static void cmd_state_load(int slot)
+{
+	x7_cmd_queue_state(slot, 1, &state_ops);
+}
+
+static uint_fast8_t cheats_changed = false;
+
+static void cmd_cheat_set(int index, int on)
+{
+	const cheat_t *ch = cheat_get();
+	cheat_entry_t *entry;
+
+	/* out of range, or no cheat file for this game */
+	if (!ch || index < 0 || index >= ch->num_entries)
+		return;
+	entry = &ch->entries[index];
+
+	/* as the menu's toggle: M codes are always on and cannot be changed;
+	 * the command says the state it wants, the toggle flips it */
+	if (x7_cmd_cheat_switchable(entry->user_enabled) &&
+	    ((entry->user_enabled != 0) != (on != 0)))
+		cheat_toggle(index);
+
+	cheats_changed = true;
+}
+
+/* one write for a whole read, however many CHEAT_SET lines it carried */
+static void cmd_batch_end(void)
+{
+	if (!cheats_changed)
+		return;
+	cheats_changed = false;
+	write_status_files();
 }
 
 /* ------------------------------------------------------------- buttons */
@@ -662,6 +826,7 @@ static void pad_init(void)
 static uint_fast8_t in_game_menu = false; /* inside GameMenu() */
 static uint_fast8_t menu_leave = false;   /* FN pressed: back to the game */
 static uint_fast8_t menu_idle = false;    /* the last menu poll found no button */
+static uint_fast8_t external_menu = false; /* X7_EXTERNAL_MENU=1: FN is the frontend's */
 
 static void enter_menu(void)
 {
@@ -682,22 +847,93 @@ static void enter_menu(void)
 	prev_held = game_suppress;
 	x7_vout_invalidate();   // the menu covered the black bands too
 	pl_resume();    // Tell plugin_lib we're reentering emu (redraws the screen)
+	/* cheats may have been toggled in there */
+	write_status_files();
+}
+
+static void cmd_menu_toggle(void)
+{
+	enter_menu();
+}
+
+static const struct x7_cmd_ops cmd_ops = {
+	.save_state = cmd_state_save,
+	.load_state = cmd_state_load,
+	.menu_toggle = cmd_menu_toggle,
+	.cheat_set = cmd_cheat_set,
+	.batch_end = cmd_batch_end,
+};
+
+/* A save or load asked for while this menu is open: the game is paused
+ * already, so it runs as the menu's own items do. If a memory card is being
+ * written it goes to the deferred queue, which runs it once the menu is
+ * gone. Either way the menu leaves. */
+static void menu_state(int slot, int load)
+{
+	if (sioMcdBusy()) {
+		x7_cmd_queue_state(slot, load, &state_ops);
+	} else if (load) {
+		if (state_load(slot) < 0)
+			printf("No save state in slot %d.\n", slot);
+	} else if (state_save(slot) < 0) {
+		printf("Save state to slot %d failed.\n", slot);
+	}
+	menu_leave = true;
+}
+
+static void menu_state_save(int slot) { menu_state(slot, 0); }
+static void menu_state_load(int slot) { menu_state(slot, 1); }
+
+/* MENU_TOGGLE while the menu is open: leave it (one level per poll, as FN) */
+static void menu_cmd_toggle(void)
+{
+	menu_leave = true;
+}
+
+static const struct x7_cmd_ops menu_cmd_ops = {
+	.save_state = menu_state_save,
+	.load_state = menu_state_load,
+	.menu_toggle = menu_cmd_toggle,
+	.cheat_set = cmd_cheat_set,
+	.batch_end = cmd_batch_end,
+};
+
+/* Commands written while this menu is up: the frontend stops us, writes
+ * them and continues us. The command FIFO is in the menu's poll set, so the
+ * bytes themselves wake it, whichever thread handled SIGCONT. */
+static void menu_cmd_poll(void)
+{
+	x7_cmd_poll(&menu_cmd_ops);
+}
+
+int x7_external_menu(void)
+{
+	return external_menu;
 }
 
 void pad_update()
 {
-	uint32_t h = x7_input_poll();
-	uint32_t pressed = h & ~prev_held;
+	uint32_t h, pressed;
 	uint16_t b = 0xFFFF;
 
 	check_quit();
+
+	// A save or load that was held back for a memory card write
+	x7_cmd_poll_states(&state_ops);
+
+	// Frontend commands: may run the menu, save or load a state (a load
+	// makes the frame loop return right after this)
+	x7_cmd_poll(&cmd_ops);
+
+	h = x7_input_poll();
+	pressed = h & ~prev_held;
 
 	prev_held = h;
 	game_suppress &= h;
 	h &= ~game_suppress;
 
-	// FN: the menu
-	if (pressed & X7B_FN & ~game_suppress) {
+	// FN: the menu, unless the frontend that started us has its own
+	if ((pressed & X7B_FN & ~game_suppress) && !external_menu) {
 		enter_menu();
 		pad1 = 0xFFFF;
 		return;
@@ -756,12 +992,15 @@ static unsigned int menu_keys_now(void)
 	if (h & X7B_L1)     k |= MKEY_L;
 	if (h & X7B_R1)     k |= MKEY_R;
 	if (h & X7B_START)  k |= MKEY_START;
-	if (h & (X7B_SELECT | X7B_FN)) k |= MKEY_SELECT;  // one menu level back
+	// FN is one menu level back, unless the frontend has its own menu: then
+	//  a tap of FN is always its, here too (B still leaves the menu)
+	if (h & (X7B_SELECT | (external_menu ? 0 : X7B_FN)))
+		k |= MKEY_SELECT;
 
 	// FN in the in-game menu: straight back to the game. frontend.c leaves
 	//  one menu level per KEY_SELECT, so KEY_SELECT is reported until
 	//  GameMenu() has returned.
-	if ((h & X7B_FN) && in_game_menu)
+	if ((h & X7B_FN) && in_game_menu && !external_menu)
 		menu_leave = true;
 	if (menu_leave)
 		k |= MKEY_SELECT;
@@ -773,14 +1012,21 @@ unsigned int port_menu_keys(void)
 	unsigned int k;
 
 	check_quit();
+	if (in_game_menu)
+		menu_cmd_poll();
 	k = menu_keys_now();
 
 	// No button twice in a row: frontend.c has drawn its screen and waits
 	//  for a button, polling every 50 ms. Sleep until an input event
 	//  instead (the menus need no periodic redraw).
 	if (k == 0 && menu_idle) {
-		x7_input_wait(x7_quit_requested() ? 100 : -1);
+		x7_input_wait(x7_quit_requested() ? 100 : -1,
+			      in_game_menu ? x7_cmd_fd() : -1);
 		check_quit();
+		/* the command FIFO woke us: take the command (a half line
+		 * just leaves the bytes consumed, so we can sleep again) */
+		if (in_game_menu)
+			menu_cmd_poll();
 		k = menu_keys_now();
 	}
 	menu_idle = (k == 0);
@@ -912,7 +1158,17 @@ int main (int argc, char **argv)
 	printf("PCSX4ALL for X7 Game (R36SX), built " __DATE__ " " __TIME__ "\n");
 
 	setup_paths();
+	/* before x7_signals_init(): with stdin closed, its quit pipe would
+	 * take fd 0 and the channel would read from that instead */
+	x7_cmd_init();
 	x7_signals_init();
+
+	/* The frontend's menu replaces FN in the game when it started us */
+	{
+		const char *ext = getenv("X7_EXTERNAL_MENU");
+
+		external_menu = ext && !strcmp(ext, "1");
+	}
 
 	// PCSX
 	Config.McdSlot1 = 1;
@@ -1336,6 +1592,9 @@ int main (int argc, char **argv)
 	}
 
 	CheckforCDROMid_applyhacks();
+
+	/* the frontend reads these from now on */
+	write_status_files();
 
 	/* If we are using per-disk memory cards, load them now */
 	if ((Config.McdSlot1 == 0) || (Config.McdSlot2 == 0)) {

@@ -371,7 +371,17 @@ static int in_fd[MAX_IN];
 static int n_in = 0;
 static int have_pad = 0;   /* in_fd[0] is the virtual pad (and the only fd) */
 static uint32_t held = 0;
+/* buttons held across a SIGCONT: pressed for the frontend's menu, hidden
+ * from the game until released */
+static uint32_t resume_mask = 0;
 static unsigned int last_scan_ms = 0;
+/* SIGCONT seen: the frontend let go of the pad, so the releases that
+ * happened while it had it never reached us; read the devices again */
+static volatile sig_atomic_t input_resync = 0;
+
+#define X7B_ALL (X7B_B | X7B_A | X7B_X | X7B_Y | X7B_L1 | X7B_R1 | \
+		 X7B_L2 | X7B_R2 | X7B_SELECT | X7B_START | X7B_FN | \
+		 X7B_UP | X7B_DOWN | X7B_LEFT | X7B_RIGHT)
 
 static uint32_t key_bit(unsigned int code)
 {
@@ -408,29 +418,49 @@ static void set_hat(unsigned int axis, int value)
 	}
 }
 
-/* after SYN_DROPPED (or on open): read the device's current state */
-static void resync(int fd)
+/* the buttons one device reports as held now */
+static uint32_t device_held(int fd)
 {
 	unsigned long keys[(KEY_MAX + LONG_BITS) / LONG_BITS];
 	struct input_absinfo abs;
+	uint32_t mask = 0;
 	unsigned int c;
 
 	memset(keys, 0, sizeof(keys));
 	if (ioctl(fd, EVIOCGKEY(sizeof(keys)), keys) >= 0) {
 		for (c = BTN_MISC; c <= BTN_DPAD_RIGHT; c++) {
 			uint32_t b = key_bit(c);
-			if (!b)
-				continue;
-			if (TEST_BIT(keys, c))
-				held |= b;
-			else
-				held &= ~b;
+			if (b && TEST_BIT(keys, c))
+				mask |= b;
 		}
 	}
-	if (ioctl(fd, EVIOCGABS(ABS_HAT0X), &abs) >= 0)
-		set_hat(ABS_HAT0X, abs.value);
-	if (ioctl(fd, EVIOCGABS(ABS_HAT0Y), &abs) >= 0)
-		set_hat(ABS_HAT0Y, abs.value);
+	if (ioctl(fd, EVIOCGABS(ABS_HAT0X), &abs) >= 0) {
+		if (abs.value < 0) mask |= X7B_LEFT;
+		else if (abs.value > 0) mask |= X7B_RIGHT;
+	}
+	if (ioctl(fd, EVIOCGABS(ABS_HAT0Y), &abs) >= 0) {
+		if (abs.value < 0) mask |= X7B_UP;
+		else if (abs.value > 0) mask |= X7B_DOWN;
+	}
+	return mask;
+}
+
+/* after SYN_DROPPED (or on open): read the device's current state */
+static void resync(int fd)
+{
+	held = (held & ~X7B_ALL) | device_held(fd);
+}
+
+/* Read every open device; used after SIGCONT, when the frontend that had
+ * grabbed the pad let go of it and releases were swallowed. */
+static void resync_all(void)
+{
+	uint32_t mask = 0;
+	int i;
+
+	for (i = 0; i < n_in; i++)
+		mask |= device_held(in_fd[i]);
+	held = mask;
 }
 
 static void close_inputs(void)
@@ -534,6 +564,14 @@ uint32_t x7_input_poll(void)
 	struct input_event ev[32];
 	int i, j;
 
+	if (input_resync) {
+		input_resync = 0;
+		resync_all();
+		/* whatever is still held now was pressed for the frontend's
+		 * menu: hide it until it is released */
+		resume_mask = held;
+	}
+
 	for (i = 0; i < n_in; i++) {
 		for (;;) {
 			ssize_t r = read(in_fd[i], ev, sizeof(ev));
@@ -576,7 +614,7 @@ uint32_t x7_input_poll(void)
 		if (!use_pad() && n_in == 0)
 			scan_inputs(0);
 	}
-	return held;
+	return x7_input_resume_mask(held, &resume_mask);
 }
 
 /* ===================================================== signals */
@@ -586,9 +624,9 @@ static volatile sig_atomic_t quit_requested = 0;
  * end, so a SIGTERM that comes just before poll() still wakes it */
 static int quit_pipe[2] = { -1, -1 };
 
-uint32_t x7_input_wait(int timeout_ms)
+uint32_t x7_input_wait(int timeout_ms, int extra_fd)
 {
-	struct pollfd pfd[MAX_IN + 1];
+	struct pollfd pfd[MAX_IN + 2];
 	int i, n = 0;
 
 	/* without the pad, wake up at least once a second to look for it */
@@ -596,6 +634,14 @@ uint32_t x7_input_wait(int timeout_ms)
 		timeout_ms = 1000;
 	for (i = 0; i < n_in; i++) {
 		pfd[n].fd = in_fd[i];
+		pfd[n].events = POLLIN;
+		pfd[n++].revents = 0;
+	}
+	/* SIGCONT is process-directed and may be handled by another thread
+	 * (the CD audio player), so waking on the command itself is what
+	 * makes the menu answer promptly. The caller reads it right after. */
+	if (extra_fd >= 0) {
+		pfd[n].fd = extra_fd;
 		pfd[n].events = POLLIN;
 		pfd[n++].revents = 0;
 	}
@@ -658,6 +704,17 @@ static void on_crash(int sig)
 	_exit(128 + sig);
 }
 
+/* The frontend continues us after its menu; it had grabbed the pad, so any
+ * release during that time was never reported to us. The signal may be
+ * taken by any thread (CD audio plays in one), so it only leaves a note;
+ * x7_input_poll() asks the devices on the next frame, and the command FIFO
+ * is what wakes the menu's poll. */
+static void on_cont(int sig)
+{
+	(void)sig;
+	input_resync = 1;
+}
+
 void x7_signals_init(void)
 {
 	struct sigaction sa;
@@ -677,6 +734,10 @@ void x7_signals_init(void)
 	sa.sa_flags = SA_RESTART;
 	for (i = 0; i < sizeof(quit_sigs) / sizeof(quit_sigs[0]); i++)
 		sigaction(quit_sigs[i], &sa, NULL);
+
+	sa.sa_handler = on_cont;
+	sa.sa_flags = SA_RESTART;
+	sigaction(SIGCONT, &sa, NULL);
 
 	sa.sa_handler = on_alarm;
 	sa.sa_flags = 0;

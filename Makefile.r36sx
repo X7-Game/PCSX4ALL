@@ -122,8 +122,9 @@ endif
 CFLAGS += -DUSE_GPULIB
 OBJS += obj/gpu/$(GPU)/gpulib_if.o obj/gpu/gpulib/gpu.o
 
-# Port: main, settings, buttons, screen
-OBJS += obj/port/$(PORT)/port.o obj/port/$(PORT)/x7_hw.o obj/port/$(PORT)/vout_x7.o
+# Port: main, settings, buttons, screen, frontend command channel
+OBJS += obj/port/$(PORT)/port.o obj/port/$(PORT)/x7_hw.o obj/port/$(PORT)/vout_x7.o \
+	obj/port/$(PORT)/x7_cmd.o obj/port/$(PORT)/x7_atomic.o
 
 # spu_pcsxrearmed with the ALSA output ("default" PCM, or $ALSA_NAME)
 # SPU updates twice per frame and forced XA updates: fewer dropouts on a

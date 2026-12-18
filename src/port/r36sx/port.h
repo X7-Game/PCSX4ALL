@@ -89,4 +89,8 @@ int GameMenu();
 unsigned int port_menu_keys(void);
 void port_menu_keys_reset(void);
 
+/* X7_EXTERNAL_MENU=1: the frontend that started the game has its own FN
+ * menu, so this one must not claim FN in its footer. */
+int x7_external_menu(void);
+
 #endif

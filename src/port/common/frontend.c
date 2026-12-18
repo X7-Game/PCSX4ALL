@@ -2099,7 +2099,11 @@ static void ShowMenu(MENU *menu)
 	// general copyrights info
 #if defined(R36SX)
 	port_printf(8 * 8, 10, "pcsx4all 2.4 for X7 Game");
-	port_printf(7 * 8, 230, "A: OK   B: Back   FN: Game");
+	/* with the frontend's own menu, FN is never this menu's: B goes back */
+	if (x7_external_menu())
+		port_printf(7 * 8, 230, "A: OK   B: Back");
+	else
+		port_printf(7 * 8, 230, "A: OK   B: Back   FN: Game");
 #elif defined(RG350)
 	port_printf(8 * 8, 10, "pcsx4all 2.4 for RG350");
 #else
