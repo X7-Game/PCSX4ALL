@@ -2593,9 +2593,11 @@ static chd_error zlib_codec_init(void *codec, uint32_t hunkbytes)
 	else
 		err = CHDERR_NONE;
 
-	/* handle an error */
-	if (err != CHDERR_NONE)
-		free(data);
+	/* on error, do NOT free(data) here: this codec is embedded in a
+	 * larger struct (chd_file's zlib_codec_data, cdzl/cdlz/cdfl's
+	 * base/subcode decompressors), so freeing it is undefined
+	 * behaviour - and pointless, since a failed open frees the whole
+	 * owner struct (chd_close() -> codec free) */
 
 	return err;
 }

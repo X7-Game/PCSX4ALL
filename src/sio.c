@@ -775,9 +775,9 @@ int LoadMcd(enum MemcardNum mcd_num, char* filename)
 			// If there's a size mismatch, just issue a warning
 			// TODO: add error-reporting callback for GUI frontend
 			printf("Warning: unknown memcard format (not raw image, DexDrive, or Connectix VGS)\n"
-			       "File size: %lu\n"
+			       "File size: %llu\n"
 			       "Expected size: 131072 (raw), 134976 (DexDrive), 131136 (VGS)\n",
-			       stat_buf.st_size);
+			       (unsigned long long)stat_buf.st_size);
 		}
 	} else {
 		perror("Warning: fstat() file size check failed");
