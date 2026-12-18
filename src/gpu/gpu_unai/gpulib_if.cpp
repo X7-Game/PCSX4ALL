@@ -170,6 +170,20 @@ static inline void update_ilace_mask(void)
   gpu_unai.ilace_mask = m;
 }
 
+// X7 Game: a fill (GP0 02h) that lies wholly inside the frame of a 480-line
+//  mode (hres x vres from the display start; gpu.screen.w/h can be smaller
+//  when the display range is), with half480 on, only needs the lines that are
+//  shown. Fills anywhere else in VRAM may be textures and keep every line.
+static inline bool fill_half_lines(PtrUnion packet)
+{
+  if (!gpu_unai.config.half480 || gpu.screen.vres != 480)
+    return false;
+  const int x = packet.S2[2], y = packet.S2[3];
+  const int w = packet.S2[4] & 0x3ff, h = packet.S2[5] & 0x3ff;
+  return x >= gpu.screen.x && x + w <= gpu.screen.x + gpu.screen.hres &&
+         y >= gpu.screen.y && y + h <= gpu.screen.y + gpu.screen.vres;
+}
+
 static void gpuGP0Cmd_0xEx(gpu_unai_t &gpu_unai, uint32_t cmd_word)
 {
   // Assume incoming GP0 command is 0xE1..0xE6, convert to 1..6
@@ -273,7 +287,7 @@ int do_cmd_list(unsigned int *list, int list_len, int *last_cmd)
     switch (cmd)
     {
       case 0x02:
-        gpuClearImage(packet);
+        gpuClearImage(packet, fill_half_lines(packet));
         break;
 
       case 0x20:
