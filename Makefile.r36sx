@@ -148,6 +148,8 @@ obj/spu/$(SPU)/out.o: CFLAGS += -DHAVE_ALSA
 # its state. With it GCC accumulates the GTE's 64-bit sums of products with
 # madd in HI/LO instead of adding 64-bit values from 32-bit halves.
 obj/gte.o: CFLAGS += -mdspr2
+# gpu_unai's texture lighting uses the DSP ASE's indexed load (lbux)
+obj/gpu/$(GPU)/gpulib_if.o: CFLAGS += -mdspr2
 
 ifeq ($(SUPPORT_CHD),1)
 OBJDIRS += obj/libchdr obj/libchdr/deps/lzma-19.00/src obj/libchdr/src
