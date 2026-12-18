@@ -124,7 +124,8 @@ CFLAGS += -DUSE_GPULIB
 # gpu_unai: prefetch the texel 4 pixels ahead in textured polygon spans
 # (VRAM's 2 KB rows alias in the 74K's 8 KB cache ways). 3 and 4 were best
 # on the R36SX, 2 and 8 slower; see gpu_inner.h.
-CFLAGS += -DGPU_UNAI_TEX_PREFETCH=4
+GPU_UNAI_TEX_PREFETCH ?= 4
+CFLAGS += -DGPU_UNAI_TEX_PREFETCH=$(GPU_UNAI_TEX_PREFETCH)
 # gpu_unai: fill rectangles a cache line at a time with PREF 30 (PrepareFor
 # Store), so lines about to be overwritten are not read from memory first.
 CFLAGS += -DGPU_UNAI_FILL_PREPARE_FOR_STORE

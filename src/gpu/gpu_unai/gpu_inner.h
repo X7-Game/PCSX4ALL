@@ -584,25 +584,22 @@ endpolynotextgou:
 		// 2048 bytes apart, so on a cache of 8 KB ways a texture column's rows
 		// share a handful of sets and a span that walks across rows misses on
 		// almost every texel; the misses overlap when asked for early.
-		const uint32_t PF = GPU_UNAI_TEX_PREFETCH;
-		uint32_t pf_u, pf_v;
+		// The texel PF pixels ahead is about this pixel's plus a fixed number
+		// of bytes for the whole span; a prefetch only needs to be close
+		// (one texel or row off, or across a texture-window wrap, costs
+		// nothing but that prefetch), and it cannot fault.
+		const int32_t PF = GPU_UNAI_TEX_PREFETCH;
+		int32_t pf_d = 0;
 		if (PF) {
-			pf_u = (l_u + l_u_inc * PF) & l_u_msk;
-			pf_v = (l_v + l_v_inc * PF) & l_v_msk;
+			const int32_t du = l_u_inc * PF, dv = l_v_inc * PF;
+			pf_d = (dv >> 10) * 2048;
+			if (CF_TEXTMODE==1) pf_d += du >> 11;
+			if (CF_TEXTMODE==2) pf_d += du >> 10;
+			if (CF_TEXTMODE==3) pf_d += (du >> 10) * 2;
 		}
 
 		do
 		{
-			if (PF) {
-				const uint8_t *pfa;
-				if (CF_TEXTMODE==1) pfa = (const uint8_t*)TBA_ + ((pf_v<<1)&(0xff<<11)) + (pf_u>>11);
-				if (CF_TEXTMODE==2) pfa = (const uint8_t*)TBA_ + ((pf_v<<1)&(0xff<<11)) + (pf_u>>10);
-				if (CF_TEXTMODE==3) pfa = (const uint8_t*)(TBA_ + (pf_u>>10) + (pf_v&(0xff<<10)));
-				__builtin_prefetch(pfa);
-				pf_u = (pf_u + l_u_inc) & l_u_msk;
-				pf_v = (pf_v + l_v_inc) & l_v_msk;
-			}
-
 			if (CF_BLITMASK) { if ((bMsk>>((((uintptr_t)pDst)>>1)&7))&1) goto endpolytext; }
 			if (CF_MASKCHECK || CF_BLEND) { uDst = *pDst; }
 			if (CF_MASKCHECK) if (uDst&0x8000) { goto endpolytext; }
@@ -612,16 +609,22 @@ endpolynotextgou:
 			if (CF_TEXTMODE==1) {  //  4bpp (CLUT)
 				uint32_t tu=(l_u>>10);
 				uint32_t tv=(l_v<<1)&(0xff<<11);
-				uint8_t rgb=((uint8_t*)TBA_)[tv+(tu>>1)];
+				const uint8_t *tp = (const uint8_t*)TBA_ + tv + (tu>>1);
+				if (PF) __builtin_prefetch(tp + pf_d);
+				uint8_t rgb=*tp;
 				uSrc=CBA_[(rgb>>((tu&1)<<2))&0xf];
 				if (!uSrc) goto endpolytext;
 			}
 			if (CF_TEXTMODE==2) {  //  8bpp (CLUT)
-				uSrc = CBA_[(((uint8_t*)TBA_)[(l_u>>10)+((l_v<<1)&(0xff<<11))])];
+				const uint8_t *tp = (const uint8_t*)TBA_ + (l_u>>10) + ((l_v<<1)&(0xff<<11));
+				if (PF) __builtin_prefetch(tp + pf_d);
+				uSrc = CBA_[*tp];
 				if (!uSrc) goto endpolytext;
 			}
 			if (CF_TEXTMODE==3) {  // 16bpp
-				uSrc = TBA_[(l_u>>10)+((l_v)&(0xff<<10))];
+				const uint16_t *tp = TBA_ + (l_u>>10) + ((l_v)&(0xff<<10));
+				if (PF) __builtin_prefetch((const uint8_t*)tp + pf_d);
+				uSrc = *tp;
 				if (!uSrc) goto endpolytext;
 			}
 
