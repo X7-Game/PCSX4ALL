@@ -16,6 +16,8 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <signal.h>
+#include <stdint.h>
+#include <ucontext.h>
 #include <dirent.h>
 #include <time.h>
 #include <sys/ioctl.h>
@@ -1658,8 +1660,37 @@ static void on_alarm(int sig)
 	_exit(1);
 }
 
-static void on_crash(int sig)
+/* "x7: crash sig=0000000b addr=... pc=... ra=..." on stderr: the faulting
+ * instruction and its caller, to look up in the binary's symbols (nm -n).
+ * write() only: a crash handler may not use stdio. */
+static void crash_report(int sig, const siginfo_t *si, const void *ctx)
 {
+	static const char hex[] = "0123456789abcdef";
+	static const char *const names[4] = { "x7: crash sig=", " addr=", " pc=", " ra=" };
+	const ucontext_t *uc = ctx;
+	uint32_t v[4];
+	char buf[96];
+	int i, k, n = 0;
+
+	v[0] = (uint32_t)sig;
+	v[1] = si ? (uint32_t)(uintptr_t)si->si_addr : 0;
+	v[2] = uc ? (uint32_t)uc->uc_mcontext.pc : 0;
+	v[3] = uc ? (uint32_t)uc->uc_mcontext.gregs[31] : 0;
+	for (i = 0; i < 4; i++) {
+		const char *nm = names[i];
+
+		while (*nm)
+			buf[n++] = *nm++;
+		for (k = 28; k >= 0; k -= 4)
+			buf[n++] = hex[(v[i] >> k) & 15];
+	}
+	buf[n++] = '\n';
+	if (write(2, buf, n) < 0) { /* nothing to do */ }
+}
+
+static void on_crash(int sig, siginfo_t *si, void *ctx)
+{
+	crash_report(sig, si, ctx);
 	emergency_cleanup();
 	signal(sig, SIG_DFL);
 	raise(sig);
@@ -1705,8 +1736,20 @@ void x7_signals_init(void)
 	sa.sa_flags = 0;
 	sigaction(SIGALRM, &sa, NULL);
 
-	sa.sa_handler = on_crash;
-	sa.sa_flags = SA_NODEFER | SA_RESETHAND;
+	/* the crash handler on a stack of its own: a stack overflow is a
+	 * crash too, and leaves no room on the normal one */
+	{
+		static uint8_t crash_stack[32768] __attribute__((aligned(16)));
+		stack_t ss;
+
+		ss.ss_sp = crash_stack;
+		ss.ss_size = sizeof(crash_stack);
+		ss.ss_flags = 0;
+		if (sigaltstack(&ss, NULL) < 0)
+			perror("x7: sigaltstack");
+	}
+	sa.sa_sigaction = on_crash;
+	sa.sa_flags = SA_SIGINFO | SA_NODEFER | SA_RESETHAND | SA_ONSTACK;
 	for (i = 0; i < sizeof(crash_sigs) / sizeof(crash_sigs[0]); i++)
 		sigaction(crash_sigs[i], &sa, NULL);
 
