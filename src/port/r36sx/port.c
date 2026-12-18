@@ -15,7 +15,7 @@
  * this menu either (B leaves it), so a tap of FN always belongs to the
  * frontend. The frontend talks to the game over stdin, one command per
  * line, read every frame without blocking while the game runs:
- * SAVE_STATE_SLOT <n>, LOAD_STATE_SLOT <n> (slots 0..9), MENU_TOGGLE (open
+ * SAVE_STATE_SLOT <n>, LOAD_STATE_SLOT <n> (slots 0..99), MENU_TOGGLE (open
  * this menu) and CHEAT_SET <index> <0|1>. /run/x7-emu.info tells it the
  * save state pattern and the cheat file, and /run/x7-emu.cheats the cheat
  * list (M codes, which cannot be switched, are left out); both are

@@ -98,7 +98,7 @@ int x7_cmd_state_pattern(char *out, size_t size, const char *dir,
  * Nothing is indexed by the slot (file names are built with %d), and the
  * frontend's own lists go further: RetroArch's channel takes 0..999, and
  * the time's-up state is slot 10 in both. */
-#define X7_STATE_SLOT_MAX 9
+#define X7_STATE_SLOT_MAX 99
 
 /* Files, written on the device as "/run/x7-emu.info" and
  * "/run/x7-emu.cheats". Both return 0 on success, -1 on failure. A field of
