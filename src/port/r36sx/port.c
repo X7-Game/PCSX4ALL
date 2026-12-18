@@ -52,6 +52,7 @@
 #include "x7_hw.h"
 #include "x7_atomic.h"
 #include "x7_cmd.h"
+#include "x7_bench.h"
 
 #ifdef SPU_PCSXREARMED
 #include "spu/spu_pcsxrearmed/spu_config.h"		// To set spu-specific configuration
@@ -933,6 +934,12 @@ void pad_update()
 
 	check_quit();
 
+	/* a benchmark: nothing pressed, no frontend commands, no menu */
+	if (x7_bench_on) {
+		pad1 = 0xFFFF;
+		return;
+	}
+
 	// A save or load that was held back for a memory card write
 	x7_cmd_poll_states(&state_ops);
 
@@ -1180,6 +1187,7 @@ int main (int argc, char **argv)
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	printf("PCSX4ALL for X7 Game (R36SX), built " __DATE__ " " __TIME__ "\n");
 
+	x7_bench_init();
 	setup_paths();
 	/* before x7_signals_init(): with stdin closed, its quit pipe would
 	 * take fd 0 and the channel would read from that instead */
@@ -1550,19 +1558,28 @@ int main (int argc, char **argv)
 		exit(1);
 	}
 
+	x7_bench_config();
 	choose_bios();
 	if (Config.HLE)
 		printf("BIOS: HLE (emulated)\n");
 	else
 		printf("BIOS: %s/%s\n", Config.BiosDir, Config.Bios);
 
-	if (x7_video_init() < 0) {
+	/* a benchmark without X7_BENCH_PRESENT leaves the screen alone */
+	if ((!x7_bench_on || x7_bench_present) && x7_video_init() < 0) {
 		printf("Cannot use the framebuffer, exiting.\n");
 		exit(1);
 	}
 	atexit(pcsx4all_exit);
 
-	x7_input_init(1000);
+	/* a benchmark reads no buttons (and needs a game on the command line) */
+	if (!x7_bench_on)
+		x7_input_init(1000);
+
+	if (x7_bench_on && cdrfilename[0] == '\0') {
+		fprintf(stderr, "[X7 bench] a game is needed (-iso FILE)\n");
+		exit(2);
+	}
 
 	if (argc < 2 || cdrfilename[0] == '\0') {
 		// Enter frontend main-menu:
@@ -1616,8 +1633,10 @@ int main (int argc, char **argv)
 
 	CheckforCDROMid_applyhacks();
 
-	/* the frontend reads these from now on */
-	write_status_files();
+	/* the frontend reads these from now on (not a benchmark's: no game was
+	 * started from the frontend) */
+	if (!x7_bench_on)
+		write_status_files();
 
 	/* If we are using per-disk memory cards, load them now */
 	if ((Config.McdSlot1 == 0) || (Config.McdSlot2 == 0)) {
@@ -1641,6 +1660,7 @@ int main (int argc, char **argv)
 	}
 
 	if ((cdrfilename[0] != '\0') || (filename[0] != '\0') || (Config.HLE == 0)) {
+		x7_bench_start();
 		psxCpu->Execute();
 	}
 

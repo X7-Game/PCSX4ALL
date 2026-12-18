@@ -28,6 +28,7 @@
 #include "plugin_lib.h"
 #include "gpu/gpulib/gpu.h"
 #include "x7_hw.h"
+#include "x7_bench.h"
 
 /* PS1 BGR555 -> RGB565 / BGR565, one pixel or two packed in 32 bits */
 #define RGB565(p)   ((((p) & 0x1f) << 11) | (((p) & 0x3e0) << 1) | (((p) >> 10) & 0x1f))
@@ -178,6 +179,11 @@ void vout_update(void)
 	/* bytes of VRAM one displayed line covers */
 	const int line_bytes = rgb24 ? w * 3 : w * 2;
 
+	if (x7_bench_on) {
+		x7_bench_drawn();
+		if (!x7_bench_present)
+			return;
+	}
 	if (!x7_fb || w <= 0 || w > 1024 || vres <= 0 || h <= 0)
 		return;
 	if (h > vres)

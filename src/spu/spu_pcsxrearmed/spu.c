@@ -1663,3 +1663,20 @@ void spu_get_debug_info(int *chans_out, int *run_chans, int *fmod_chans_out, int
 }
 
 // vim:shiftwidth=1:expandtab
+
+#ifdef R36SX
+/* X7 Game bench mode (port/r36sx/x7_bench.c): a hash of SPU RAM, to find
+ * where two runs of the same state part ways */
+uint32_t x7_spu_hash(void)
+{
+ const unsigned char *b = spu.spuMemC;
+ uint32_t h = 2166136261u;
+ int i;
+
+ if (!b)
+  return 0;
+ for (i = 0; i < 512 * 1024; i++)
+  h = (h ^ b[i]) * 16777619u;
+ return h;
+}
+#endif

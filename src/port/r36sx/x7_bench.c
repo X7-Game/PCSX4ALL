@@ -1,0 +1,486 @@
+/*
+ * X7 Game (R36SX): a timed, headless benchmark mode for PCSX4ALL.
+ *
+ * RetroArch has X7_BENCH and x7-bench (X7Game docs/PERF-HARNESS.md); this
+ * is the same for this standalone emulator, driven by the environment so
+ * that a normal start is untouched:
+ *
+ *   X7_BENCH_FRAMES=N     on: time N emulated frames (vsyncs), then exit
+ *   X7_BENCH_WARMUP=W     frames run before the clock starts (default 60):
+ *                         the state load, the first block compiles
+ *   X7_BENCH_STATE=FILE   a save state of this emulator, loaded at start
+ *   X7_BENCH_PRESENT=1    draw every frame to the screen (no vsync wait);
+ *                         default 0: the GPU still draws into VRAM, only
+ *                         the copy to the framebuffer is left out
+ *   X7_BENCH_FRAMESKIP=n  default 0 (auto frameskip would hide speed-ups)
+ *   X7_BENCH_AUDIO=1      keep the ALSA output (default: the null driver;
+ *                         the SPU itself still runs)
+ *   X7_BENCH_PROFILE=FILE sample the program counter (and $ra) at
+ *                         X7_BENCH_PROFILE_HZ (default 1000) during the
+ *                         timed frames and write them to FILE
+ *
+ * No frame limit, no input (the pad reads as nothing pressed), no settings
+ * or memory cards written at the end: the process leaves with _exit()
+ * after one line on stderr:
+ *
+ *   [X7 bench] frames=F seconds=S cpu=C drawn=D ram=XXXXXXXX vram=XXXXXXXX
+ *
+ * seconds/cpu cover the timed frames only. ram/vram are FNV-1a hashes of
+ * PS1 RAM and VRAM at the end: the same state and frame count give the same
+ * hashes run after run, so an optimisation that changes what the emulator
+ * computes shows up there.
+ *
+ * This program is free software; you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ */
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <signal.h>
+#include <time.h>
+#include <unistd.h>
+#include <errno.h>
+#include <ucontext.h>
+#include <sys/syscall.h>
+#include <linux/perf_event.h>
+
+#include "psxcommon.h"
+#include "psxmem.h"
+#include "misc.h"
+#include "plugins.h"
+#include "gpu/gpulib/gpu.h"
+#include "x7_bench.h"
+#include "x7_hw.h"
+
+int x7_bench_on = 0;
+int x7_bench_present = 0;
+int x7_bench_audio = 0;
+
+static long bench_frames, bench_warmup = 60;
+static long bench_load_at = 1, load_wait;	/* X7_BENCH_LOAD_AT */
+static long hash_every;			/* X7_BENCH_HASH_EVERY */
+static int bench_frameskip = 0;
+static const char *bench_state;
+static long frame_no;		/* vsyncs since the CPU started */
+static long drawn;		/* frames drawn during the timed part */
+static struct timespec t0_wall, t0_cpu;
+static int timing;
+
+static void start_clock(void);
+
+/* --------------------------------------------------------------- counters */
+
+/*
+ * The MIPS 74K counters over the timed frames only (start-up, the state
+ * load and the warm-up left out). The same event numbers as X7 Game's
+ * x7-perfstat (PERF_TYPE_RAW, event | 0x80 for an odd-only counter). The 74K
+ * has 4 counters, 2 even and 2 odd: the default set fits without
+ * multiplexing (cycles and instructions run on either kind). Other events
+ * by X7_BENCH_EVENTS=name,name,...; more than fit are multiplexed and
+ * scaled by time_enabled / time_running. Read every frame, so a 32-bit
+ * counter cannot wrap unseen.
+ */
+#define MAX_EV 8
+static const struct {
+	const char *name;
+	uint32_t type;
+	uint64_t config;
+} ev_table[] = {
+	{ "cycles",        PERF_TYPE_HARDWARE, PERF_COUNT_HW_CPU_CYCLES },
+	{ "instructions",  PERF_TYPE_HARDWARE, PERF_COUNT_HW_INSTRUCTIONS },
+	{ "branches",      PERF_TYPE_HARDWARE, PERF_COUNT_HW_BRANCH_INSTRUCTIONS },
+	{ "branch_misses", PERF_TYPE_HARDWARE, PERF_COUNT_HW_BRANCH_MISSES },
+	{ "l1i_access",    PERF_TYPE_RAW, 0x06 },
+	{ "l1i_miss",      PERF_TYPE_RAW, 0x86 },
+	{ "l1d_access",    PERF_TYPE_RAW, 0x97 },
+	{ "l1d_miss",      PERF_TYPE_RAW, 0x98 },
+};
+static int ev_fd[MAX_EV], ev_idx[MAX_EV], ev_n;
+static uint64_t ev_val[MAX_EV][3];	/* value, enabled, running at start */
+
+static void ev_open(void)
+{
+	const char *list = getenv("X7_BENCH_EVENTS");
+	char buf[256], *tok, *save;
+	size_t i;
+
+	/* the kernel gives each event the highest free counter it may use:
+	 * the odd-only ones first, or cycles/instructions take the odd
+	 * counters and the cache events have to be multiplexed */
+	if (!list || !*list)
+		list = "l1d_miss,l1i_miss,cycles,instructions";
+	if (!strcmp(list, "none"))
+		return;
+	snprintf(buf, sizeof(buf), "%s", list);
+	for (tok = strtok_r(buf, ",", &save); tok && ev_n < MAX_EV;
+	     tok = strtok_r(NULL, ",", &save)) {
+		struct perf_event_attr a;
+		int fd;
+
+		for (i = 0; i < sizeof(ev_table) / sizeof(ev_table[0]); i++)
+			if (!strcmp(ev_table[i].name, tok))
+				break;
+		if (i == sizeof(ev_table) / sizeof(ev_table[0])) {
+			fprintf(stderr, "[X7 bench] unknown event %s\n", tok);
+			continue;
+		}
+		memset(&a, 0, sizeof(a));
+		a.size = sizeof(a);
+		a.type = ev_table[i].type;
+		a.config = ev_table[i].config;
+		a.read_format = PERF_FORMAT_TOTAL_TIME_ENABLED |
+				PERF_FORMAT_TOTAL_TIME_RUNNING;
+		a.exclude_kernel = 0;
+		a.exclude_hv = 1;
+		fd = (int)syscall(__NR_perf_event_open, &a, 0, -1, -1, 0);
+		if (fd < 0) {
+			fprintf(stderr, "[X7 bench] event %s: %s\n", tok, strerror(errno));
+			continue;
+		}
+		ev_fd[ev_n] = fd;
+		ev_idx[ev_n] = (int)i;
+		ev_n++;
+	}
+}
+
+static void ev_read(int k, uint64_t v[3])
+{
+	if (read(ev_fd[k], v, 3 * sizeof(uint64_t)) != 3 * sizeof(uint64_t))
+		v[0] = v[1] = v[2] = 0;
+}
+
+static void ev_start(void)
+{
+	int k;
+
+	for (k = 0; k < ev_n; k++)
+		ev_read(k, ev_val[k]);
+}
+
+/* every frame: the read makes the kernel fold the hardware count in */
+static void ev_poll(void)
+{
+	uint64_t v[3];
+	int k;
+
+	for (k = 0; k < ev_n; k++)
+		ev_read(k, v);
+}
+
+static void ev_print(void)
+{
+	int k;
+
+	for (k = 0; k < ev_n; k++) {
+		uint64_t v[3];
+		double val, en, run;
+
+		ev_read(k, v);
+		val = (double)(v[0] - ev_val[k][0]);
+		en = (double)(v[1] - ev_val[k][1]);
+		run = (double)(v[2] - ev_val[k][2]);
+		if (run > 0 && run < en)
+			val = val * en / run;
+		fprintf(stderr, " %s=%.0f", ev_table[ev_idx[k]].name, val);
+		if (run < en)	/* multiplexed: an estimate */
+			fprintf(stderr, " %s_running=%.3f", ev_table[ev_idx[k]].name,
+				en > 0 ? run / en : 0.0);
+	}
+}
+
+/* ---------------------------------------------------------------- profile */
+
+static const char *prof_path;
+static long prof_hz = 1000;
+static uint32_t *prof_buf;	/* pc, ra pairs */
+static volatile uint32_t prof_n;
+static uint32_t prof_cap;
+static timer_t prof_timer;
+static int prof_running;
+
+static void prof_handler(int sig, siginfo_t *si, void *ctx)
+{
+	ucontext_t *uc = (ucontext_t *)ctx;
+	uint32_t n = prof_n;
+
+	(void)sig;
+	(void)si;
+	if (n < prof_cap) {
+		prof_buf[2 * n] = (uint32_t)uc->uc_mcontext.pc;
+		prof_buf[2 * n + 1] = (uint32_t)uc->uc_mcontext.gregs[31];
+		prof_n = n + 1;
+	}
+}
+
+static void prof_start(void)
+{
+	struct sigaction sa;
+	struct sigevent sev;
+	struct itimerspec its;
+
+	if (!prof_path)
+		return;
+	prof_cap = (uint32_t)(prof_hz * 600);	/* ten minutes of samples */
+	prof_buf = malloc((size_t)prof_cap * 8);
+	if (!prof_buf) {
+		fprintf(stderr, "[X7 bench] no memory for the profile\n");
+		return;
+	}
+	memset(&sa, 0, sizeof(sa));
+	sa.sa_sigaction = prof_handler;
+	sa.sa_flags = SA_SIGINFO | SA_RESTART;
+	sigemptyset(&sa.sa_mask);
+	sigaction(SIGPROF, &sa, NULL);
+
+	memset(&sev, 0, sizeof(sev));
+	sev.sigev_notify = SIGEV_SIGNAL;
+	sev.sigev_signo = SIGPROF;
+	if (timer_create(CLOCK_MONOTONIC, &sev, &prof_timer) < 0) {
+		perror("[X7 bench] timer_create");
+		return;
+	}
+	its.it_interval.tv_sec = 0;
+	its.it_interval.tv_nsec = 1000000000L / prof_hz;
+	its.it_value = its.it_interval;
+	timer_settime(prof_timer, 0, &its, NULL);
+	prof_running = 1;
+}
+
+static int cmp_u64(const void *a, const void *b)
+{
+	uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+	return x < y ? -1 : x > y;
+}
+
+/* "P pc count" for every sampled pc, then "C pc ra count" for every
+ * (pc, $ra) pair: text, small enough to come back over the serial shell */
+static void prof_halt(void)
+{
+	if (prof_running == 1) {
+		timer_delete(prof_timer);
+		prof_running = 2;	/* stopped, samples not written yet */
+	}
+}
+
+static void prof_write(void)
+{
+	FILE *f;
+	uint64_t *k;
+	uint32_t i, j;
+
+	prof_halt();
+	if (prof_running != 2)
+		return;
+	prof_running = 0;
+	f = fopen(prof_path, "w");
+	if (!f) {
+		perror("[X7 bench] profile");
+		return;
+	}
+	fprintf(f, "# x7 bench profile hz=%ld samples=%u\n", prof_hz, prof_n);
+	k = malloc((size_t)prof_n * sizeof(*k) + 8);
+	if (!k) {
+		fclose(f);
+		return;
+	}
+	for (i = 0; i < prof_n; i++)
+		k[i] = prof_buf[2 * i];
+	qsort(k, prof_n, sizeof(*k), cmp_u64);
+	for (i = 0; i < prof_n; i = j) {
+		for (j = i; j < prof_n && k[j] == k[i]; j++)
+			;
+		fprintf(f, "P %08x %u\n", (uint32_t)k[i], j - i);
+	}
+	for (i = 0; i < prof_n; i++)
+		k[i] = ((uint64_t)prof_buf[2 * i] << 32) | prof_buf[2 * i + 1];
+	qsort(k, prof_n, sizeof(*k), cmp_u64);
+	for (i = 0; i < prof_n; i = j) {
+		for (j = i; j < prof_n && k[j] == k[i]; j++)
+			;
+		fprintf(f, "C %08x %08x %u\n", (uint32_t)(k[i] >> 32),
+			(uint32_t)k[i], j - i);
+	}
+	free(k);
+	fclose(f);
+}
+
+/* ------------------------------------------------------------------ runs */
+
+static long env_long(const char *name, long def, long lo, long hi)
+{
+	const char *v = getenv(name);
+	char *end;
+	long n;
+
+	if (!v || !*v)
+		return def;
+	n = strtol(v, &end, 10);
+	if (*end || n < lo || n > hi) {
+		fprintf(stderr, "[X7 bench] bad %s=%s (%ld..%ld)\n", name, v, lo, hi);
+		_exit(2);
+	}
+	return n;
+}
+
+void x7_bench_init(void)
+{
+	const char *v;
+
+	bench_frames = env_long("X7_BENCH_FRAMES", 0, 0, 1000000);
+	if (!bench_frames)
+		return;
+	x7_bench_on = 1;
+	bench_warmup = env_long("X7_BENCH_WARMUP", 60, 0, 1000000);
+	bench_load_at = env_long("X7_BENCH_LOAD_AT", 1, 1, 100000);
+	hash_every = env_long("X7_BENCH_HASH_EVERY", 0, 0, 1000000);
+	bench_frameskip = (int)env_long("X7_BENCH_FRAMESKIP", 0, -1, 3);
+	x7_bench_present = (int)env_long("X7_BENCH_PRESENT", 0, 0, 1);
+	x7_bench_audio = (int)env_long("X7_BENCH_AUDIO", 0, 0, 1);
+	prof_hz = env_long("X7_BENCH_PROFILE_HZ", 1000, 10, 20000);
+	v = getenv("X7_BENCH_STATE");
+	bench_state = (v && *v) ? v : NULL;
+	v = getenv("X7_BENCH_PROFILE");
+	prof_path = (v && *v) ? v : NULL;
+	ev_open();
+}
+
+void x7_bench_config(void)
+{
+	if (!x7_bench_on)
+		return;
+	Config.FrameLimit = 0;
+	Config.FrameSkip = bench_frameskip;
+	Config.ShowFps = 0;
+}
+
+void x7_bench_start(void)
+{
+	if (!x7_bench_on)
+		return;
+	fprintf(stderr, "[X7 bench] warmup=%ld frames=%ld frameskip=%d present=%d audio=%d\n",
+		bench_warmup, bench_frames, bench_frameskip, x7_bench_present,
+		x7_bench_audio);
+	if (bench_warmup == 0 && !bench_state)
+		start_clock();
+}
+
+/* The state is loaded at the first vsync, from inside the frame loop,
+ * where the in-game menu loads one (LoadState() before the CPU has started
+ * left the game hanging); the warm-up counts from there. */
+static int load_state_now(void)
+{
+	const char *s = bench_state;
+
+	bench_state = NULL;
+	if (LoadState(s) < 0) {
+		fprintf(stderr, "[X7 bench] cannot load the state %s\n", s);
+		if (x7_bench_present)
+			x7_video_restore();
+		_exit(1);
+	}
+	fprintf(stderr, "[X7 bench] state %s loaded\n", s);
+	frame_no = 0;
+	if (bench_warmup == 0)
+		start_clock();
+	return 1;
+}
+
+static uint32_t fnv1a(const void *p, size_t n)
+{
+	const uint8_t *b = p;
+	uint32_t h = 2166136261u;
+
+	while (n--)
+		h = (h ^ *b++) * 16777619u;
+	return h;
+}
+
+static void start_clock(void)
+{
+	timing = 1;
+	drawn = 0;
+	prof_start();
+	ev_start();
+	clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &t0_cpu);
+	clock_gettime(CLOCK_MONOTONIC, &t0_wall);
+}
+
+static double ts_diff(const struct timespec *a, const struct timespec *b)
+{
+	return (double)(b->tv_sec - a->tv_sec) + (b->tv_nsec - a->tv_nsec) * 1e-9;
+}
+
+static void bench_finish(void)
+{
+	struct timespec t1_wall, t1_cpu;
+	uint32_t hram, hvram;
+
+	clock_gettime(CLOCK_MONOTONIC, &t1_wall);
+	clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &t1_cpu);
+	prof_halt();	/* no samples of what follows */
+	hram = fnv1a(psxM, 0x200000);
+	hvram = fnv1a(gpu.vram, 1024 * 512 * 2);
+	fprintf(stderr, "[X7 bench] frames=%ld seconds=%.6f cpu=%.6f drawn=%ld ram=%08x vram=%08x",
+		bench_frames, ts_diff(&t0_wall, &t1_wall), ts_diff(&t0_cpu, &t1_cpu),
+		drawn, hram, hvram);
+	ev_print();
+	fputc('\n', stderr);
+	prof_write();
+	if (prof_path)
+		fprintf(stderr, "[X7 bench] profile: %u samples in %s\n", prof_n, prof_path);
+	fflush(stderr);
+	fflush(stdout);
+	if (x7_bench_present)
+		x7_video_restore();
+	_exit(0);
+}
+
+/* X7_BENCH_HASH_EVERY=N: hashes of the machine's parts every N frames from
+ * the state load on, to find where two runs part ways */
+
+#ifdef SPU_PCSXREARMED
+extern uint32_t x7_spu_hash(void);
+#else
+static uint32_t x7_spu_hash(void) { return 0; }
+#endif
+
+static void hash_checkpoint(void)
+{
+	fprintf(stderr, "[X7 hash] f=%ld cyc=%u pc=%08x regs=%08x ram=%08x vram=%08x spu=%08x scr=%08x hw=%08x\n",
+		frame_no, psxRegs.cycle, psxRegs.pc,
+		fnv1a(&psxRegs, offsetof(psxRegisters, psxM)),
+		fnv1a(psxM, 0x200000), fnv1a(gpu.vram, 1024 * 512 * 2),
+		x7_spu_hash(), fnv1a(psxH, 0x400), fnv1a(psxH + 0x1000, 0x2000));
+}
+
+/* frame_no == bench_warmup: W frames are done, the next N are timed */
+void x7_bench_frame(void)
+{
+	if (!x7_bench_on)
+		return;
+	if (bench_state && ++load_wait >= bench_load_at && load_state_now())
+		return;
+	if (bench_state)
+		return;
+	frame_no++;
+	if (hash_every && frame_no % hash_every == 0)
+		hash_checkpoint();
+	if (!timing && frame_no >= bench_warmup) {
+		start_clock();
+		return;
+	}
+	if (timing)
+		ev_poll();
+	if (timing && frame_no >= bench_warmup + bench_frames)
+		bench_finish();
+}
+
+void x7_bench_drawn(void)
+{
+	drawn++;
+}

@@ -6,6 +6,12 @@
 
 #define MAX_OUT_DRIVERS 5
 
+#ifdef R36SX
+/* X7 Game benchmark mode (port/r36sx/x7_bench.c): the null output unless
+ * X7_BENCH_AUDIO=1; the SPU itself still runs */
+extern int x7_bench_on, x7_bench_audio;
+#endif
+
 static struct out_driver out_drivers[MAX_OUT_DRIVERS];
 struct out_driver *out_current;
 static int driver_count;
@@ -22,7 +28,11 @@ void SetupSound(void)
 	if (driver_count == 0) {
 
 		//senquack - added iDisabled setting to force muting / use of nullspu driver
-		if (spu_config.iDisabled) {
+		if (spu_config.iDisabled
+#ifdef R36SX
+		    || (x7_bench_on && !x7_bench_audio)
+#endif
+		   ) {
 			REGISTER_DRIVER(none);
 		} else {
 #ifdef HAVE_OSS

@@ -26,6 +26,7 @@
 #include <linux/input.h>
 
 #include "x7_hw.h"
+#include "x7_bench.h"
 
 /* sio.c: writes memory cards with unsaved changes, signal-safe */
 extern void sioEmergencyFlushMcds(void);
@@ -234,7 +235,8 @@ void x7_begin_frame(void)
 {
 	uint32_t crtc = 0;
 
-	if (flip_pending && fb_fd >= 0) {
+	/* a benchmark that draws does not wait for the display (X7FB_NOSYNC) */
+	if (flip_pending && fb_fd >= 0 && !x7_bench_on) {
 		ioctl(fb_fd, FBIO_WAITFORVSYNC, &crtc);
 		flip_pending = 0;
 	}
