@@ -64,6 +64,9 @@ int x7_bench_audio = 0;
 static long bench_frames, bench_warmup = 60;
 static long bench_load_at = 1, load_wait;	/* X7_BENCH_LOAD_AT */
 static long hash_every;			/* X7_BENCH_HASH_EVERY */
+static long seg_every;			/* X7_BENCH_SEG */
+static struct timespec seg_t0;
+static long seg_drawn0;
 static int bench_frameskip = 0;
 static const char *bench_state;
 static long frame_no;		/* vsyncs since the CPU started */
@@ -99,7 +102,23 @@ static const struct {
 	{ "l1i_miss",      PERF_TYPE_RAW, 0x86 },
 	{ "l1d_access",    PERF_TYPE_RAW, 0x97 },
 	{ "l1d_miss",      PERF_TYPE_RAW, 0x98 },
+	/* the kernel's generic TLB events, mapped to whatever the 74K has */
+	{ "dtlb_miss",     PERF_TYPE_HW_CACHE, PERF_COUNT_HW_CACHE_DTLB |
+	  (PERF_COUNT_HW_CACHE_OP_READ << 8) | (PERF_COUNT_HW_CACHE_RESULT_MISS << 16) },
+	{ "itlb_miss",     PERF_TYPE_HW_CACHE, PERF_COUNT_HW_CACHE_ITLB |
+	  (PERF_COUNT_HW_CACHE_OP_READ << 8) | (PERF_COUNT_HW_CACHE_RESULT_MISS << 16) },
+	/* cycles in the kernel only (exception level included): with next to
+	 * no system calls, mostly the software TLB refills */
+	{ "cycles_k",      PERF_TYPE_HARDWARE, PERF_COUNT_HW_CPU_CYCLES },
+	/* kernel software events: unaligned accesses the kernel emulated,
+	 * emulated instructions, page faults */
+	{ "align_faults",  PERF_TYPE_SOFTWARE, PERF_COUNT_SW_ALIGNMENT_FAULTS },
+	{ "emu_faults",    PERF_TYPE_SOFTWARE, PERF_COUNT_SW_EMULATION_FAULTS },
+	{ "page_faults",   PERF_TYPE_SOFTWARE, PERF_COUNT_SW_PAGE_FAULTS },
 };
+/* any other raw event as rNN (hex, | 0x80 for an odd counter): its name is
+ * kept here */
+static char ev_raw_name[MAX_EV][8];
 static int ev_fd[MAX_EV], ev_idx[MAX_EV], ev_n;
 static uint64_t ev_val[MAX_EV][3];	/* value, enabled, running at start */
 
@@ -122,19 +141,30 @@ static void ev_open(void)
 		struct perf_event_attr a;
 		int fd;
 
-		for (i = 0; i < sizeof(ev_table) / sizeof(ev_table[0]); i++)
-			if (!strcmp(ev_table[i].name, tok))
-				break;
-		if (i == sizeof(ev_table) / sizeof(ev_table[0])) {
-			fprintf(stderr, "[X7 bench] unknown event %s\n", tok);
-			continue;
-		}
 		memset(&a, 0, sizeof(a));
 		a.size = sizeof(a);
-		a.type = ev_table[i].type;
-		a.config = ev_table[i].config;
+		ev_raw_name[ev_n][0] = 0;
+		if (tok[0] == 'r' && tok[1] && strlen(tok) < sizeof(ev_raw_name[0]) &&
+		    strspn(tok + 1, "0123456789abcdefABCDEF") == strlen(tok + 1)) {
+			i = (size_t)-1;
+			a.type = PERF_TYPE_RAW;
+			a.config = strtoul(tok + 1, NULL, 16);
+			strcpy(ev_raw_name[ev_n], tok);
+		} else {
+			for (i = 0; i < sizeof(ev_table) / sizeof(ev_table[0]); i++)
+				if (!strcmp(ev_table[i].name, tok))
+					break;
+			if (i == sizeof(ev_table) / sizeof(ev_table[0])) {
+				fprintf(stderr, "[X7 bench] unknown event %s\n", tok);
+				continue;
+			}
+			a.type = ev_table[i].type;
+			a.config = ev_table[i].config;
+		}
 		a.read_format = PERF_FORMAT_TOTAL_TIME_ENABLED |
 				PERF_FORMAT_TOTAL_TIME_RUNNING;
+		if (!ev_raw_name[ev_n][0] && !strcmp(ev_table[i].name, "cycles_k"))
+			a.exclude_user = 1;
 		a.exclude_kernel = 0;
 		a.exclude_hv = 1;
 		fd = (int)syscall(__NR_perf_event_open, &a, 0, -1, -1, 0);
@@ -146,6 +176,11 @@ static void ev_open(void)
 		ev_idx[ev_n] = (int)i;
 		ev_n++;
 	}
+}
+
+static const char *ev_name(int k)
+{
+	return ev_raw_name[k][0] ? ev_raw_name[k] : ev_table[ev_idx[k]].name;
 }
 
 static void ev_read(int k, uint64_t v[3])
@@ -186,9 +221,9 @@ static void ev_print(void)
 		run = (double)(v[2] - ev_val[k][2]);
 		if (run > 0 && run < en)
 			val = val * en / run;
-		fprintf(stderr, " %s=%.0f", ev_table[ev_idx[k]].name, val);
+		fprintf(stderr, " %s=%.0f", ev_name(k), val);
 		if (run < en)	/* multiplexed: an estimate */
-			fprintf(stderr, " %s_running=%.3f", ev_table[ev_idx[k]].name,
+			fprintf(stderr, " %s_running=%.3f", ev_name(k),
 				en > 0 ? run / en : 0.0);
 	}
 }
@@ -338,6 +373,7 @@ void x7_bench_init(void)
 	bench_warmup = env_long("X7_BENCH_WARMUP", 60, 0, 1000000);
 	bench_load_at = env_long("X7_BENCH_LOAD_AT", 1, 1, 100000);
 	hash_every = env_long("X7_BENCH_HASH_EVERY", 0, 0, 1000000);
+	seg_every = env_long("X7_BENCH_SEG", 0, 0, 1000000);
 	bench_frameskip = (int)env_long("X7_BENCH_FRAMESKIP", 0, -1, 3);
 	x7_bench_present = (int)env_long("X7_BENCH_PRESENT", 0, 0, 1);
 	x7_bench_audio = (int)env_long("X7_BENCH_AUDIO", 0, 0, 1);
@@ -408,6 +444,8 @@ static void start_clock(void)
 	ev_start();
 	clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &t0_cpu);
 	clock_gettime(CLOCK_MONOTONIC, &t0_wall);
+	seg_t0 = t0_wall;
+	seg_drawn0 = 0;
 }
 
 static double ts_diff(const struct timespec *a, const struct timespec *b)
@@ -476,6 +514,17 @@ void x7_bench_frame(void)
 	}
 	if (timing)
 		ev_poll();
+	/* X7_BENCH_SEG=N: the time of every N timed frames, to find a game's
+	 * slowest stretch rather than only its average */
+	if (timing && seg_every && (frame_no - bench_warmup) % seg_every == 0) {
+		struct timespec t;
+
+		clock_gettime(CLOCK_MONOTONIC, &t);
+		fprintf(stderr, "[X7 seg] f=%ld s=%.6f drawn=%ld\n",
+			frame_no - bench_warmup, ts_diff(&seg_t0, &t), drawn - seg_drawn0);
+		seg_t0 = t;
+		seg_drawn0 = drawn;
+	}
 	if (timing && frame_no >= bench_warmup + bench_frames)
 		bench_finish();
 }
