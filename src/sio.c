@@ -27,6 +27,9 @@
 #include "misc.h"
 #include <sys/stat.h>
 #include <unistd.h>
+#include <fcntl.h>
+#include <errno.h>
+#include <signal.h>
 
 // Status Flags
 #define TX_RDY		0x0001
@@ -429,6 +432,11 @@ struct Memcard {
 static struct Memcard memcards[2];
 #define mc memcards[mcd_num]
 
+/* Set while sioMcdWrite() copies a sector into data[]. The emergency flush
+ *  runs in a signal handler, which can interrupt that memcpy: the card it
+ *  would write is then half old, half new, so the flush skips it. */
+static volatile sig_atomic_t mcd_syncing[2];
+
 // Number of cycles after last memcard write to wait until
 //  PSXINT_SIO_SYNC_MCD event closes the memcard file.
 #define MEMCARD_SYNC_DELAY (PSXCLK / 4)
@@ -446,6 +454,60 @@ void sioSyncMcds()
 #ifdef DEBUG_MEMCARDS
 	printf("%s()\n", __func__);
 #endif
+}
+
+// Last resort for signal handlers (power-off with a stuck main loop, crash):
+//  writes every memcard with changes not yet flushed (its file is still open
+//  for writing, see SaveMcd()) in one go from the in-memory copy, using only
+//  async-signal-safe system calls. The stdio buffer of the open FILE is
+//  simply abandoned: the whole card is rewritten here. A card whose sector
+//  copy in sioMcdWrite() was interrupted is left alone (mcd_syncing).
+void sioEmergencyFlushMcds(void)
+{
+	int saved_errno = errno;
+	int i;
+
+	for (i = 0; i < 2; i++) {
+		struct Memcard *m = &memcards[i];
+		const char *p = m->data;
+		size_t left = MCD_SIZE;
+		int fd;
+
+		if (m->file == NULL || m->filename == NULL || m->filename[0] == '\0')
+			continue;
+		/* a sector copy was interrupted: data[] is neither the old nor
+		 * the new card, and writing it would corrupt the save */
+		if (mcd_syncing[i])
+			continue;
+		fd = open(m->filename, O_WRONLY);
+		if (fd < 0)
+			continue;
+		while (left > 0) {
+			ssize_t n = write(fd, p, left);
+			if (n < 0) {
+				if (errno == EINTR)
+					continue;
+				break;
+			}
+			/* a zero write would leave left unchanged: stop, or
+			 * this loop spins forever in a signal handler */
+			if (n == 0)
+				break;
+			p += n;
+			left -= (size_t)n;
+		}
+		fsync(fd);
+		close(fd);
+	}
+	errno = saved_errno;
+}
+
+// True while a memcard has writes not yet flushed: a save is being written
+//  (SaveMcd() keeps the file open; the PSXINT_SIO_SYNC_MCD event flushes and
+//  closes it MEMCARD_SYNC_DELAY cycles after the last write).
+uint_fast8_t sioMcdBusy(void)
+{
+	return memcards[MCD1].file != NULL || memcards[MCD2].file != NULL;
 }
 
 // If 'src' pointer is non-NULL, memcard data array will be updated
@@ -474,7 +536,11 @@ int sioMcdWrite(enum MemcardNum mcd_num, const char *src, uint32_t adr, int size
 	if (src) {
 		char* dst = memcards[mcd_num].data + adr;
 		if (memcmp(dst, src, size) != 0) {
+			/* a signal must not flush a half-copied sector (see
+			 * sioEmergencyFlushMcds()) */
+			mcd_syncing[mcd_num] = 1;
 			memcpy(dst, src, size);
+			mcd_syncing[mcd_num] = 0;
 		} else {
 			// Source data is identical to existing memcard data
 			write_file = false;
