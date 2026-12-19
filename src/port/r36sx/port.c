@@ -1590,12 +1590,13 @@ int main (int argc, char **argv)
 	if (!x7_bench_on)
 		x7_input_init(1000);
 
-	if (x7_bench_on && cdrfilename[0] == '\0') {
-		fprintf(stderr, "[X7 bench] a game is needed (-iso FILE)\n");
+	/* a game, or a PS-X EXE alone (-file: the CPU and GPU tests) */
+	if (x7_bench_on && cdrfilename[0] == '\0' && filename[0] == '\0') {
+		fprintf(stderr, "[X7 bench] a game is needed (-iso FILE or -file EXE)\n");
 		exit(2);
 	}
 
-	if (argc < 2 || cdrfilename[0] == '\0') {
+	if ((argc < 2 || cdrfilename[0] == '\0') && !(x7_bench_on && filename[0] != '\0')) {
 		// Enter frontend main-menu:
 		emu_running = false;
 		if (!SelectGame()) {

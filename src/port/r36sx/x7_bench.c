@@ -24,6 +24,7 @@
  *   X7_BENCH_SHOTS=F,F,.. write the picture shown at these frames (the first
  *   X7_BENCH_SHOT_EVERY=N drawn frame from there) to X7_BENCH_SHOT_DIR as
  *                         shot-FFFFFF.ppm; or every N frames
+ *   X7_BENCH_RAM_DUMP=F   write PS1 RAM (2 MB) to F at the end
  *
  * The input script: items separated by commas, spaces or new lines, '#' to
  * the end of a line is a comment. Each item is FRAMES:KEYS[:LEN]:
@@ -664,6 +665,22 @@ static double ts_diff(const struct timespec *a, const struct timespec *b)
 
 extern void x7_tex4_report(void);	/* gpu_unai/gpulib_if.cpp */
 
+/* X7_BENCH_RAM_DUMP=FILE: PS1 RAM at the end, for tests that leave their
+ * results in memory (tools/lrbench/cputest) */
+static void ram_dump(void)
+{
+	const char *path = getenv("X7_BENCH_RAM_DUMP");
+	FILE *f;
+
+	if (!path || !*path)
+		return;
+	f = fopen(path, "wb");
+	if (!f || fwrite(psxM, 1, 0x200000, f) != 0x200000)
+		fprintf(stderr, "[X7 bench] cannot write %s\n", path);
+	if (f)
+		fclose(f);
+}
+
 static void bench_finish(void)
 {
 	struct timespec t1_wall, t1_cpu;
@@ -680,6 +697,7 @@ static void bench_finish(void)
 	ev_print();
 	fputc('\n', stderr);
 	prof_write();
+	ram_dump();
 	x7_tex4_report();
 	if (prof_path)
 		fprintf(stderr, "[X7 bench] profile: %u samples in %s\n", prof_n, prof_path);
