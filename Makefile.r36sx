@@ -33,8 +33,9 @@ endif
 
 OPT ?= -O2
 
-# MIPS32r2 for the 74Kc. No DSP ASE (-mdsp/-mdspr2): not verified on this
-# chip. FP mode stays the toolchain default (FPXX).
+# MIPS32r2 for the 74Kc. The DSP ASE rev 2 (-mdspr2) only for the files
+# listed further down (for every file it was no faster). FP mode stays the
+# toolchain default (FPXX).
 # -mno-check-zero-division: as in the upstream release builds (faster
 #  software rendering; PS1 code never reaches a host division by zero).
 # -mplt -mno-shared -fno-pie / -no-pie: a non-PIC executable at the usual
@@ -151,6 +152,8 @@ obj/spu/$(SPU)/out.o: CFLAGS += -DHAVE_ALSA
 obj/gte.o: CFLAGS += -mdspr2
 # gpu_unai's texture lighting uses the DSP ASE's indexed load (lbux)
 obj/gpu/$(GPU)/gpulib_if.o: CFLAGS += -mdspr2
+# the screen output's colour conversion uses its halfword shifts (x7_line15.h)
+obj/port/$(PORT)/vout_x7.o: CFLAGS += -mdspr2
 
 ifeq ($(SUPPORT_CHD),1)
 OBJDIRS += obj/libchdr obj/libchdr/deps/lzma-19.00/src obj/libchdr/src

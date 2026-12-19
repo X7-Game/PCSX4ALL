@@ -32,12 +32,8 @@
 #endif
 #include "x7_hw.h"
 #include "x7_bench.h"
-
-/* PS1 BGR555 -> RGB565 / BGR565, one pixel or two packed in 32 bits */
-#define RGB565(p)   ((((p) & 0x1f) << 11) | (((p) & 0x3e0) << 1) | (((p) >> 10) & 0x1f))
-#define BGR565(p)   ((((p) & 0x7fe0) << 1) | ((p) & 0x1f))
-#define RGB565X2(c) ((((c) & 0x001f001fu) << 11) | (((c) & 0x03e003e0u) << 1) | (((c) >> 10) & 0x001f001fu))
-#define BGR565X2(c) ((((c) & 0x7fe07fe0u) << 1) | ((c) & 0x001f001fu))
+/* PS1 BGR555 -> RGB565 / BGR565 (RGB565(), RGB565X2() and the line loop) */
+#include "x7_line15.h"
 /* 24-bit (MDEC movies) */
 #define RGB24_565(r, g, b) ((((r) & 0xf8) << 8) | (((g) & 0xfc) << 3) | ((b) >> 3))
 
@@ -85,10 +81,10 @@ static void build_line15(const uint16_t *src, int w, int bgr)
 		const uint32_t *s32 = (const uint32_t *)(const void *)src;
 		if (bgr) {
 			for (i = 0; i < 320; i++)
-				line[i] = BGR565X2(s32[i]);
+				line[i] = x7_bgr565x2(s32[i]);
 		} else {
 			for (i = 0; i < 320; i++)
-				line[i] = RGB565X2(s32[i]);
+				line[i] = x7_rgb565x2(s32[i]);
 		}
 	} else {
 		if (xmap_w != w)
@@ -152,36 +148,9 @@ static void native_line15(const uint16_t *src, int w, int bgr)
 #define LINE15_PF_WORDS 32
 static void native_line15_fb(int r, const uint16_t *src, int w, int bgr)
 {
-	const uint32_t *s = (const uint32_t *)(const void *)src;
-	volatile uint32_t *d = x7_fb + (unsigned int)r * x7_fb_pitch32;
-	const int n = w / 2;
-	int i = 0;
-
-	if (bgr) {
-		for (; i + 8 <= n; i += 8) {
-			__builtin_prefetch(s + i + LINE15_PF_WORDS);
-			uint32_t a = s[i], b = s[i + 1], c = s[i + 2], e = s[i + 3];
-			uint32_t f = s[i + 4], g = s[i + 5], h = s[i + 6], k = s[i + 7];
-			d[i] = BGR565X2(a); d[i + 1] = BGR565X2(b);
-			d[i + 2] = BGR565X2(c); d[i + 3] = BGR565X2(e);
-			d[i + 4] = BGR565X2(f); d[i + 5] = BGR565X2(g);
-			d[i + 6] = BGR565X2(h); d[i + 7] = BGR565X2(k);
-		}
-		for (; i < n; i++)
-			d[i] = BGR565X2(s[i]);
-	} else {
-		for (; i + 8 <= n; i += 8) {
-			__builtin_prefetch(s + i + LINE15_PF_WORDS);
-			uint32_t a = s[i], b = s[i + 1], c = s[i + 2], e = s[i + 3];
-			uint32_t f = s[i + 4], g = s[i + 5], h = s[i + 6], k = s[i + 7];
-			d[i] = RGB565X2(a); d[i + 1] = RGB565X2(b);
-			d[i + 2] = RGB565X2(c); d[i + 3] = RGB565X2(e);
-			d[i + 4] = RGB565X2(f); d[i + 5] = RGB565X2(g);
-			d[i + 6] = RGB565X2(h); d[i + 7] = RGB565X2(k);
-		}
-		for (; i < n; i++)
-			d[i] = RGB565X2(s[i]);
-	}
+	x7_line15_words(x7_fb + (unsigned int)r * x7_fb_pitch32,
+			(const uint32_t *)(const void *)src, w / 2, bgr,
+			LINE15_PF_WORDS);
 }
 
 /* 24-bit line, 1:1 */
