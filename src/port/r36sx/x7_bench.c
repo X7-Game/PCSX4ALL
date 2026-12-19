@@ -25,6 +25,8 @@
  *   X7_BENCH_SHOT_EVERY=N drawn frame from there) to X7_BENCH_SHOT_DIR as
  *                         shot-FFFFFF.ppm; or every N frames
  *   X7_BENCH_RAM_DUMP=F   write PS1 RAM (2 MB) to F at the end
+ *   X7_BENCH_STATE_SAVE=F save a state of this emulator to F at the end
+ *                         (a scene for X7_BENCH_STATE)
  *
  * The input script: items separated by commas, spaces or new lines, '#' to
  * the end of a line is a comment. Each item is FRAMES:KEYS[:LEN]:
@@ -681,6 +683,20 @@ static void ram_dump(void)
 		fclose(f);
 }
 
+/* X7_BENCH_STATE_SAVE=FILE: a save state at the end, the way the in-game
+ * menu saves one; X7_BENCH_STATE loads it back */
+static void bench_state_save(void)
+{
+	const char *path = getenv("X7_BENCH_STATE_SAVE");
+
+	if (!path || !*path)
+		return;
+	if (SaveState(path) < 0)
+		fprintf(stderr, "[X7 bench] cannot save a state to %s\n", path);
+	else
+		fprintf(stderr, "[X7 bench] state saved to %s\n", path);
+}
+
 static void bench_finish(void)
 {
 	struct timespec t1_wall, t1_cpu;
@@ -698,6 +714,7 @@ static void bench_finish(void)
 	fputc('\n', stderr);
 	prof_write();
 	ram_dump();
+	bench_state_save();
 	x7_tex4_report();
 	if (prof_path)
 		fprintf(stderr, "[X7 bench] profile: %u samples in %s\n", prof_n, prof_path);
