@@ -336,9 +336,59 @@ const PT gpuTileSpanDrivers[32] = {
 ///////////////////////////////////////////////////////////////////////////////
 //  GPU Sprites innerloops generator
 
+// CLUT entry of a 4-bit texel, ci2 = texel * 2. With the DSP ASE, lhx
+// takes base + index without an add; it sign-extends, so the value is zero
+// only if the entry is, and a 16-bit store keeps the low half.
+static inline uint32_t gpuClut4(const uint16_t *cba, uint32_t ci2)
+{
+#if defined(__mips_dsp) && (__mips_isa_rev >= 2)
+	uint32_t c;
+	__asm__ ("lhx %0, %1(%2)" : "=r" (c)
+	         : "r" (ci2), "r" (cba), "m" (*(const uint16_t (*)[16])cba));
+	return c;
+#else
+	return *(const uint16_t *)((const uint8_t *)cba + ci2);
+#endif
+}
+
 template<int CF>
 static void gpuSpriteSpanFn(uint16_t *pDst, uint32_t count, uint8_t* pTxt, uint32_t u0)
 {
+	// Plain 4-bit sprites (no lighting, blending or mask test), most of a
+	// 2D game's frame: both texels of a byte from one load, two pixels a
+	// step. Texture window masks keep bit 0 (gpu_command.h), so a byte's
+	// two texels are always next to each other. Each texel byte is read
+	// once for both pixels, as a texture cache would, so a sprite drawn
+	// over its own texture can read differently than the loop below.
+	if (CF_TEXTMODE==1 && !CF_LIGHT && !CF_BLEND && !CF_MASKCHECK) {
+		const uint32_t msb = CF_MASKSET ? 0x8000 : 0;
+		const uint32_t u_mask = gpu_unai.TextureWindow[2];
+		const uint16_t *cba = gpu_unai.CBA;
+		uint32_t c;
+
+		if (u0 & 1) {  // starts on a high texel
+			c = gpuClut4(cba, (pTxt[(u0 & u_mask) >> 1] >> 3) & 0x1e);
+			if (c) *pDst = c | msb;
+			if (!--count) return;
+			pDst++; u0++;
+		}
+		const uint32_t u_end = u0 + (count & ~1u);
+#pragma GCC unroll 2
+		while (u0 != u_end) {
+			const uint32_t rgb = pTxt[(u0 & u_mask) >> 1];
+			const uint32_t c0 = gpuClut4(cba, (rgb << 1) & 0x1e);
+			const uint32_t c1 = gpuClut4(cba, (rgb >> 3) & 0x1e);
+			if (c0) pDst[0] = c0 | msb;
+			if (c1) pDst[1] = c1 | msb;
+			pDst += 2; u0 += 2;
+		}
+		if (count & 1) {  // ends on a low texel
+			c = gpuClut4(cba, (pTxt[(u0 & u_mask) >> 1] << 1) & 0x1e);
+			if (c) *pDst = c | msb;
+		}
+		return;
+	}
+
 	// Blend func can save an operation if it knows uSrc MSB is unset.
 	//  Untextured prims can always skip (source color always comes with MSB=0).
 	//  For textured prims, lighting funcs always return it unset. (bonus!)
