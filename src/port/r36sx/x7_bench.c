@@ -683,6 +683,8 @@ static void ram_dump(void)
 		fclose(f);
 }
 
+extern void __gcov_dump(void) __attribute__((weak));
+
 /* X7_BENCH_STATE_SAVE=FILE: a save state at the end, the way the in-game
  * menu saves one; X7_BENCH_STATE loads it back */
 static void bench_state_save(void)
@@ -722,6 +724,10 @@ static void bench_finish(void)
 	fflush(stdout);
 	if (x7_bench_present)
 		x7_video_restore();
+	/* a profile-gathering build (-fprofile-generate): write the profile,
+	 * which _exit() would skip; a weak symbol, NULL in other builds */
+	if (__gcov_dump)
+		__gcov_dump();
 	_exit(0);
 }
 
