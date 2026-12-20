@@ -15,6 +15,8 @@
  *   X7_BENCH_FRAMESKIP=n  default 0 (auto frameskip would hide speed-ups)
  *   X7_BENCH_AUDIO=1      keep the ALSA output (default: the null driver;
  *                         the SPU itself still runs)
+ *   X7_BENCH_REALTIME=1   keep pcsx4all.cfg's frame limit and frame skip
+ *                         (with X7_BENCH_AUDIO=1: a game as played)
  *   X7_BENCH_PROFILE=FILE sample the program counter (and $ra) at
  *                         X7_BENCH_PROFILE_HZ (default 1000) during the
  *                         timed frames and write them to FILE
@@ -84,6 +86,8 @@
 int x7_bench_on = 0;
 int x7_bench_present = 0;
 int x7_bench_audio = 0;
+static int bench_realtime = 0;	/* X7_BENCH_REALTIME=1: the frame limit and
+				 * frame skip of pcsx4all.cfg, as in a game */
 
 static long bench_frames, bench_warmup = 60;
 static long bench_load_at = 1, load_wait;	/* X7_BENCH_LOAD_AT */
@@ -587,6 +591,7 @@ void x7_bench_init(void)
 	bench_frameskip = (int)env_long("X7_BENCH_FRAMESKIP", 0, -1, 3);
 	x7_bench_present = (int)env_long("X7_BENCH_PRESENT", 0, 0, 1);
 	x7_bench_audio = (int)env_long("X7_BENCH_AUDIO", 0, 0, 1);
+	bench_realtime = (int)env_long("X7_BENCH_REALTIME", 0, 0, 1);
 	prof_hz = env_long("X7_BENCH_PROFILE_HZ", 1000, 10, 20000);
 	v = getenv("X7_BENCH_STATE");
 	bench_state = (v && *v) ? v : NULL;
@@ -601,8 +606,10 @@ void x7_bench_config(void)
 {
 	if (!x7_bench_on)
 		return;
-	Config.FrameLimit = 0;
-	Config.FrameSkip = bench_frameskip;
+	if (!bench_realtime) {
+		Config.FrameLimit = 0;
+		Config.FrameSkip = bench_frameskip;
+	}
 	Config.ShowFps = 0;
 }
 
@@ -610,9 +617,9 @@ void x7_bench_start(void)
 {
 	if (!x7_bench_on)
 		return;
-	fprintf(stderr, "[X7 bench] warmup=%ld frames=%ld frameskip=%d present=%d audio=%d\n",
-		bench_warmup, bench_frames, bench_frameskip, x7_bench_present,
-		x7_bench_audio);
+	fprintf(stderr, "[X7 bench] warmup=%ld frames=%ld frameskip=%d present=%d audio=%d realtime=%d limit=%d\n",
+		bench_warmup, bench_frames, Config.FrameSkip, x7_bench_present,
+		x7_bench_audio, bench_realtime, (int)Config.FrameLimit);
 	if (bench_warmup == 0 && !bench_state)
 		start_clock();
 }
