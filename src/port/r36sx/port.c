@@ -939,19 +939,21 @@ void pad_update()
 
 	check_quit();
 
-	/* a benchmark: the scripted buttons only (X7_BENCH_INPUT), no frontend
-	 * commands, no menu */
-	if (x7_bench_on) {
-		pad1 = x7_bench_pad();
-		return;
-	}
-
 	// A save or load that was held back for a memory card write
 	x7_cmd_poll_states(&state_ops);
 
 	// Frontend commands: may run the menu, save or load a state (a load
 	// makes the frame loop return right after this)
 	x7_cmd_poll(&cmd_ops);
+
+	/* a benchmark: the scripted buttons only (X7_BENCH_INPUT), no menu.
+	 * The commands above are read first, as in a game (X7's osd test
+	 * wants them before any return); a benchmark started by hand has a
+	 * terminal or /dev/null on stdin, so there are none. */
+	if (x7_bench_on) {
+		pad1 = x7_bench_pad();
+		return;
+	}
 
 	h = x7_input_poll();
 	pressed = h & ~prev_held;
