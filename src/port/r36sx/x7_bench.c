@@ -29,6 +29,9 @@
  *   X7_BENCH_RAM_DUMP=F   write PS1 RAM (2 MB) to F at the end
  *   X7_BENCH_STATE_SAVE=F save a state of this emulator to F at the end
  *                         (a scene for X7_BENCH_STATE)
+ *   X7_BENCH_MENU_AT=F    at frame F, change GPU settings the way the
+ *   X7_BENCH_MENU_SET=..  emulator's menu does, and go on with the game:
+ *                         half480=0|1 (more can follow, comma-separated)
  *
  * The input script: items separated by commas, spaces or new lines, '#' to
  * the end of a line is a comment. Each item is FRAMES:KEYS[:LEN]:
@@ -82,6 +85,10 @@
 #include "gpu/gpulib/gpu.h"
 #include "x7_bench.h"
 #include "x7_hw.h"
+#ifdef GPU_UNAI
+#include "gpu/gpu_unai/gpu.h"
+#endif
+#include "plugin_lib/plugin_lib.h"
 
 int x7_bench_on = 0;
 int x7_bench_present = 0;
@@ -91,6 +98,8 @@ static int bench_realtime = 0;	/* X7_BENCH_REALTIME=1: the frame limit and
 
 static long bench_frames, bench_warmup = 60;
 static long bench_load_at = 1, load_wait;	/* X7_BENCH_LOAD_AT */
+static long menu_at;			/* X7_BENCH_MENU_AT */
+static const char *menu_set;		/* X7_BENCH_MENU_SET */
 static long hash_every;			/* X7_BENCH_HASH_EVERY */
 static long seg_every;			/* X7_BENCH_SEG */
 
@@ -595,6 +604,9 @@ void x7_bench_init(void)
 	prof_hz = env_long("X7_BENCH_PROFILE_HZ", 1000, 10, 20000);
 	v = getenv("X7_BENCH_STATE");
 	bench_state = (v && *v) ? v : NULL;
+	menu_at = env_long("X7_BENCH_MENU_AT", 0, 0, 1000000);
+	v = getenv("X7_BENCH_MENU_SET");
+	menu_set = (v && *v) ? v : NULL;
 	v = getenv("X7_BENCH_PROFILE");
 	prof_path = (v && *v) ? v : NULL;
 	input_init();
@@ -756,6 +768,27 @@ static void hash_checkpoint(void)
 		x7_spu_hash(), fnv1a(psxH, 0x400), fnv1a(psxH + 0x1000, 0x2000));
 }
 
+/* X7_BENCH_MENU_AT: the settings change as in the emulator's menu (its
+ * *_alter() functions write gpu_unai_config_ext), then pl_resume() as
+ * port.c calls it when the menu closes */
+static void menu_change(void)
+{
+#ifdef GPU_UNAI
+	const char *p = menu_set;
+
+	while (p && *p) {
+		if (!strncmp(p, "half480=", 8))
+			gpu_unai_config_ext.half480 = p[8] != '0';
+		p = strchr(p, ',');
+		if (p)
+			p++;
+	}
+#endif
+	pl_resume();
+	fprintf(stderr, "[X7 bench] settings changed at frame %ld: %s\n",
+		frame_no, menu_set ? menu_set : "");
+}
+
 /* frame_no == bench_warmup: W frames are done, the next N are timed */
 void x7_bench_frame(void)
 {
@@ -766,6 +799,8 @@ void x7_bench_frame(void)
 	if (bench_state)
 		return;
 	frame_no++;
+	if (menu_at && frame_no == menu_at)
+		menu_change();
 	if (hash_every && frame_no % hash_every == 0)
 		hash_checkpoint();
 	if (!timing && frame_no >= bench_warmup) {

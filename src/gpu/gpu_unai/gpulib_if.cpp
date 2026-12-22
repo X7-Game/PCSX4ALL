@@ -816,6 +816,13 @@ void renderer_set_config(const struct gpulib_config_t *config)
 {
   gpu_unai.vram = (uint16_t*)gpu.vram;
   tex4_valid = 0;
+  // X7 Game: plugin_lib also calls this when the emulator's menu closes, so
+  //  a setting changed there applies at once. They used to be read only in
+  //  renderer_init(), and the video output reads gpu_unai_config_ext
+  //  itself: 'Hi-res lines' switched to full in the menu left the odd lines
+  //  undrawn until the game was started again.
+  gpu_unai.config = gpu_unai_config_ext;
+  renderer_notify_res_change();
 }
 
 

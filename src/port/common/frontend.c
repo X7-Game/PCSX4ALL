@@ -1756,7 +1756,7 @@ static int gpu_settings_defaults()
 #endif
 	gpu_unai_config_ext.ilace_force = 0;
 	gpu_unai_config_ext.half480 = 1;
-	gpu_unai_config_ext.pixel_skip = 1;
+	gpu_unai_config_ext.pixel_skip = 0;
 	gpu_unai_config_ext.lighting = 1;
 	gpu_unai_config_ext.fast_lighting = 1;
 	gpu_unai_config_ext.blending = 1;

@@ -199,6 +199,9 @@ void pl_resume(void)
 {
 	pmonResume();
 	pl_frameskip_prepare();
+#ifdef USE_GPULIB
+	gpulib_set_config(&gpulib_config);	// the menu's GPU settings (X7 Game)
+#endif
 	GPU_requestScreenRedraw(); // GPU plugin should redraw screen
 }
 
