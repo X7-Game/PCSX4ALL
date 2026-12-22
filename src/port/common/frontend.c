@@ -1639,6 +1639,29 @@ static void half480_hint()
 {
 	port_printf(2 * 8, 10 * 8, "Faster 480-line games, less detail");
 }
+
+/* X7 Game: in the 512- and 640-wide video modes, shaded and textured
+ * polygons with stretched textures are drawn two columns at a time */
+static int halfwidth_alter(uint32_t keys)
+{
+	if (keys & KEY_RIGHT)
+		gpu_unai_config_ext.pixel_skip = 1;
+	else if (keys & KEY_LEFT)
+		gpu_unai_config_ext.pixel_skip = 0;
+	return 0;
+}
+
+static char *halfwidth_show()
+{
+	static char buf[16];
+	sprintf(buf, "%s", gpu_unai_config_ext.pixel_skip ? "half" : "full");
+	return buf;
+}
+
+static void halfwidth_hint()
+{
+	port_printf(2 * 8, 10 * 8, "Faster 512-wide games, softer 3D");
+}
 #endif
 
 static int dithering_alter(uint32_t keys)
@@ -1784,6 +1807,7 @@ static MENUITEM gui_GPUSettingsItems[] = {
 	{(char *)"Interlace            ", NULL, &interlace_alter, &interlace_show, NULL},
 #ifdef USE_GPULIB
 	{(char *)"Hi-res lines         ", NULL, &half480_alter, &half480_show, half480_hint},
+	{(char *)"Hi-res width         ", NULL, &halfwidth_alter, &halfwidth_show, halfwidth_hint},
 #endif
 	{(char *)"Dithering            ", NULL, &dithering_alter, &dithering_show, NULL},
 	{(char *)"Lighting             ", NULL, &lighting_alter, &lighting_show, NULL},

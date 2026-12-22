@@ -31,7 +31,7 @@
  *                         (a scene for X7_BENCH_STATE)
  *   X7_BENCH_MENU_AT=F    at frame F, change GPU settings the way the
  *   X7_BENCH_MENU_SET=..  emulator's menu does, and go on with the game:
- *                         half480=0|1 (more can follow, comma-separated)
+ *                         half480=0|1 and halfwidth=0|1, comma-separated
  *
  * The input script: items separated by commas, spaces or new lines, '#' to
  * the end of a line is a comment. Each item is FRAMES:KEYS[:LEN]:
@@ -779,6 +779,8 @@ static void menu_change(void)
 	while (p && *p) {
 		if (!strncmp(p, "half480=", 8))
 			gpu_unai_config_ext.half480 = p[8] != '0';
+		else if (!strncmp(p, "halfwidth=", 10))
+			gpu_unai_config_ext.pixel_skip = p[10] != '0';
 		p = strchr(p, ',');
 		if (p)
 			p++;

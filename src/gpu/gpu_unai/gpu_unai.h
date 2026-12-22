@@ -231,10 +231,9 @@ struct gpu_unai_t {
 	////////////////////////////////////////////////////////////////////////////
 
 
-	uint8_t blit_mask;           // Determines what pixels to skip when rendering.
-	                        //  Only useful on low-resolution devices using
-	                        //  a simple pixel-dropping downscaler for PS1
-	                        //  high-res modes. See 'pixel_skip' option.
+	uint8_t blit_mask;           // Not 0: polygons are drawn half-width (the
+	                        //  'pixel_skip' option, in a 512- or 640-wide
+	                        //  video mode). See CF_BLITMASK in gpu_inner.h.
 
 	uint8_t ilace_mask;          // Determines what lines to skip when rendering.
 	                        //  Normally 0 when PS1 240 vertical res is in

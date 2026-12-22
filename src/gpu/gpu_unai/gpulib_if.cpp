@@ -111,20 +111,11 @@ void renderer_finish(void)
 
 void renderer_notify_res_change(void)
 {
-  if (PixelSkipEnabled()) {
-    // Set blit_mask for high horizontal resolutions. This allows skipping
-    //  rendering pixels that would never get displayed on low-resolution
-    //  platforms that use simple pixel-dropping scaler.
-
-    switch (gpu.screen.hres)
-    {
-      case 512: gpu_unai.blit_mask = 0xa4; break; // GPU_BlitWWSWWSWS
-      case 640: gpu_unai.blit_mask = 0xaa; break; // GPU_BlitWS
-      default:  gpu_unai.blit_mask = 0;    break;
-    }
-  } else {
-    gpu_unai.blit_mask = 0;
-  }
+  // X7 Game half-width ('pixel_skip'): in the 512- and 640-wide video modes
+  //  shaded and textured polygons work out one pixel for two columns
+  //  (CF_BLITMASK in gpu_inner.h). Every pixel is still written, so the
+  //  output and everything else that reads VRAM stay as they are.
+  gpu_unai.blit_mask = (PixelSkipEnabled() && gpu.screen.hres >= 512) ? 1 : 0;
 
   if (LineSkipEnabled()) {
     // Set rendering line-skip (only render every other line in high-res

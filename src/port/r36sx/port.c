@@ -505,6 +505,9 @@ void config_load()
 		} else if (!strcmp(line, "half480")) {
 			sscanf(arg, "%d", &value);
 			gpu_unai_config_ext.half480 = value != 0;
+		} else if (!strcmp(line, "halfwidth")) {
+			sscanf(arg, "%d", &value);
+			gpu_unai_config_ext.pixel_skip = value != 0;
 		}
 #endif
 	}
@@ -580,12 +583,14 @@ void config_save()
 #ifdef GPU_UNAI
 	fprintf(f, "interlace %d\n"
 		   "half480 %d\n"
+		   "halfwidth %d\n"
 		   "lighting %d\n"
 		   "fast_lighting %d\n"
 		   "blending %d\n"
 		   "dithering %d\n",
 		   gpu_unai_config_ext.ilace_force,
 		   gpu_unai_config_ext.half480,
+		   gpu_unai_config_ext.pixel_skip,
 		   gpu_unai_config_ext.lighting,
 		   gpu_unai_config_ext.fast_lighting,
 		   gpu_unai_config_ext.blending,
@@ -1290,6 +1295,9 @@ int main (int argc, char **argv)
 		const char *e = getenv("X7_HALF480");
 		if (e && *e)
 			gpu_unai_config_ext.half480 = atoi(e) != 0;
+		e = getenv("X7_HALFWIDTH");	/* and the half-width setting */
+		if (e && *e)
+			gpu_unai_config_ext.pixel_skip = atoi(e) != 0;
 	}
 #endif
 
