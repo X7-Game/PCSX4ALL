@@ -696,7 +696,76 @@ static void gteRTPT_ref(void) {
 }
 
 // NOTE: 'gteop' parameter is instruction opcode shifted right 10 places.
+#if GTE_FAST_RTP
+/* X7 Game: MVMVA the same way as RTPS above (registers, one store at the
+ * end). With the 12-bit shift MAC is CV + (sum >> 12) as there; without it
+ * MAC is the low word of the 44-bit sum, and limit A that it has more. */
+static void gteMVMVA_fast(uint32_t gteop)
+{
+	const int mx = GTE_MX(gteop), v = GTE_V(gteop), cv = GTE_CV(gteop);
+	const int32_t lo = GTE_LM(gteop) ? 0 : -0x8000;
+	const int32_t vx = VX(v), vy = VY(v), vz = VZ(v);
+	const int32_t m11 = MX11(mx), m12 = MX12(mx), m13 = MX13(mx);
+	const int32_t m21 = MX21(mx), m22 = MX22(mx), m23 = MX23(mx);
+	const int32_t m31 = MX31(mx), m32 = MX32(mx), m33 = MX33(mx);
+	const int32_t c1 = CV1(cv), c2 = CV2(cv), c3 = CV3(cv);
+	uint32_t flag = 0;
+	int32_t m1, m2, m3, i1, i2, i3;
+
+	if (GTE_SF(gteop)) {
+		RTP_MAC(m1, c1, m11, m12, m13, vx, vy, vz, 0)
+		RTP_MAC(m2, c2, m21, m22, m23, vx, vy, vz, 1)
+		RTP_MAC(m3, c3, m31, m32, m33, vx, vy, vz, 2)
+	} else {
+#define MVM_MAC0(m, c, a, b, d, n) \
+		{ \
+			const int64_t t_ = ((int64_t)(c) << 12) + (int64_t)(a) * vx + (int64_t)(b) * vy + (int64_t)(d) * vz; \
+			m = (int32_t)t_; \
+			if (__builtin_expect(t_ != m, 0)) \
+				flag |= t_ > 0 ? (1u << (30 - (n))) : ((1u << 31) | (1u << (27 - (n)))); \
+		}
+		MVM_MAC0(m1, c1, m11, m12, m13, 0)
+		MVM_MAC0(m2, c2, m21, m22, m23, 1)
+		MVM_MAC0(m3, c3, m31, m32, m33, 2)
+#undef MVM_MAC0
+	}
+	i1 = m1;
+	if (m1 > 0x7fff) { i1 = 0x7fff; flag |= (1u << 31) | (1u << 24); }
+	else if (m1 < lo) { i1 = lo; flag |= (1u << 31) | (1u << 24); }
+	i2 = m2;
+	if (m2 > 0x7fff) { i2 = 0x7fff; flag |= (1u << 31) | (1u << 23); }
+	else if (m2 < lo) { i2 = lo; flag |= (1u << 31) | (1u << 23); }
+	i3 = m3;
+	if (m3 > 0x7fff) { i3 = 0x7fff; flag |= 1u << 22; }
+	else if (m3 < lo) { i3 = lo; flag |= 1u << 22; }
+
+	psxRegs.cycle += 8;
+	gteFLAG = flag;
+	gteMAC1 = m1;
+	gteMAC2 = m2;
+	gteMAC3 = m3;
+	gteIR1 = i1;
+	gteIR2 = i2;
+	gteIR3 = i3;
+}
+#endif
+
+static void gteMVMVA_ref(uint32_t gteop);
+#ifdef X7_GTE_SELFTEST
+static void gte_selftest_mvmva(uint32_t gteop);
+#endif
+
 void gteMVMVA(uint32_t gteop) {
+#ifdef X7_GTE_SELFTEST
+	gte_selftest_mvmva(gteop);
+#elif GTE_FAST_RTP
+	gteMVMVA_fast(gteop);
+#else
+	gteMVMVA_ref(gteop);
+#endif
+}
+
+static void gteMVMVA_ref(uint32_t gteop) {
 	int shift = 12 * GTE_SF(gteop);
 	int mx = GTE_MX(gteop);
 	int v = GTE_V(gteop);
@@ -1226,12 +1295,13 @@ void gteCDP(void) {
  * of CP2 and the cycle count; a difference prints the inputs and aborts.
  * X7_GTE_FUZZ=N in the environment first does N random calls (typical
  * values, full-range values, and values right at the limits).
- * x7_gte_stats: RTPS calls, of them with FLAG 0, RTPT calls, with FLAG 0. */
+ * x7_gte_stats: RTPS calls, of them with FLAG 0, RTPT calls, with FLAG 0,
+ * MVMVA calls, with FLAG 0. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-unsigned long long x7_gte_stats[4];
+unsigned long long x7_gte_stats[6];
 
 static void gte_dump(const char *what, const psxCP2Data *d, const psxCP2Ctrl *c)
 {
@@ -1268,6 +1338,35 @@ static void gte_selftest_call(int rtpt)
 	if (memcmp(&psxRegs.CP2D, &d_ref, sizeof(d_ref)) || memcmp(&psxRegs.CP2C, &c_ref, sizeof(c_ref)) ||
 	    psxRegs.cycle != cyc_ref) {
 		gte_dump(rtpt ? "GTE selftest: RTPT differs; inputs:" : "GTE selftest: RTPS differs; inputs:", &d_in, &c_in);
+		gte_dump("original:", &d_ref, &c_ref);
+		gte_dump("new:", &psxRegs.CP2D, &psxRegs.CP2C);
+		abort();
+	}
+}
+
+static void gte_selftest_mvmva(uint32_t gteop)
+{
+	psxCP2Data d_in = psxRegs.CP2D, d_ref;
+	psxCP2Ctrl c_in = psxRegs.CP2C, c_ref;
+	const uint32_t cyc_in = psxRegs.cycle;
+	uint32_t cyc_ref;
+
+	gteMVMVA_ref(gteop);
+	d_ref = psxRegs.CP2D;
+	c_ref = psxRegs.CP2C;
+	cyc_ref = psxRegs.cycle;
+
+	psxRegs.CP2D = d_in;
+	psxRegs.CP2C = c_in;
+	psxRegs.cycle = cyc_in;
+	gteMVMVA_fast(gteop);
+	x7_gte_stats[4]++;
+	if (!gteFLAG)
+		x7_gte_stats[5]++;
+	if (memcmp(&psxRegs.CP2D, &d_ref, sizeof(d_ref)) || memcmp(&psxRegs.CP2C, &c_ref, sizeof(c_ref)) ||
+	    psxRegs.cycle != cyc_ref) {
+		fprintf(stderr, "GTE selftest: MVMVA op %03x differs\n", (unsigned)gteop);
+		gte_dump("inputs:", &d_in, &c_in);
 		gte_dump("original:", &d_ref, &c_ref);
 		gte_dump("new:", &psxRegs.CP2D, &psxRegs.CP2C);
 		abort();
@@ -1354,7 +1453,17 @@ static void __attribute__((constructor)) gte_fuzz(void)
 			gteDQA = (int32_t)(fz() % 0x801) - 0x400;
 			gteDQB = (int32_t)(fz() % 0x1400000) - 0x200000;
 			psxRegs.cycle = fz();
-			gte_selftest_call(i & 1);
+			if (i % 3 == 2) {
+				/* the light and colour matrices and their vectors too */
+				for (k = 8; k < 24; k++)
+					if ((k & 7) < 5)
+						psxRegs.CP2C.r[k] = (uint32_t)(uint16_t)fz16() | ((uint32_t)(uint16_t)fz16() << 16);
+					else
+						psxRegs.CP2C.r[k] = (uint32_t)fz32();
+				psxRegs.CP2D.p[9].sw.l = fz16(); psxRegs.CP2D.p[10].sw.l = fz16(); psxRegs.CP2D.p[11].sw.l = fz16();
+				gte_selftest_mvmva(fz() & 0x3ff);
+			} else
+				gte_selftest_call(i & 1);
 			continue;
 		}
 		/* the vectors, the rotation matrix, the translation */
@@ -1387,10 +1496,13 @@ static void __attribute__((constructor)) gte_fuzz(void)
 		gteDQA = fz16();
 		gteDQB = (mode & 4) ? (int32_t)(fz() % 0x2000000) : fz32();
 		psxRegs.cycle = fz();
-		gte_selftest_call(i & 1);
+		if (i % 3 == 2)
+			gte_selftest_mvmva(fz() & 0x3ff);
+		else
+			gte_selftest_call(i & 1);
 	}
-	fprintf(stderr, "GTE fuzz: %lu calls, RTPS without a flag %llu of %llu, RTPT %llu of %llu, no difference\n",
-		n, x7_gte_stats[1], x7_gte_stats[0], x7_gte_stats[3], x7_gte_stats[2]);
+	fprintf(stderr, "GTE fuzz: %lu calls, without a flag: RTPS %llu of %llu, RTPT %llu of %llu, MVMVA %llu of %llu; no difference\n",
+		n, x7_gte_stats[1], x7_gte_stats[0], x7_gte_stats[3], x7_gte_stats[2], x7_gte_stats[5], x7_gte_stats[4]);
 	memset(&psxRegs.CP2D, 0, sizeof(psxRegs.CP2D));
 	memset(&psxRegs.CP2C, 0, sizeof(psxRegs.CP2C));
 	psxRegs.cycle = 0;
