@@ -398,6 +398,15 @@ void GPU_writeStatus(uint32_t data)
           gpu.frameskip.last_flip_frame = *gpu.state.frame_count;
         }
       }
+      else {
+        // X7 Game: frame skip off counts the game's flips too, for
+        // GPU_updateLace() (the display moved: work "allow" out again)
+        decide_frameskip_allow(gpu.ex_regs[3]);
+        if (gpu.frameskip.last_flip_frame != *gpu.state.frame_count) {
+          gpu.frameskip.frame_ready = 1;
+          gpu.frameskip.last_flip_frame = *gpu.state.frame_count;
+        }
+      }
       break;
     case 0x06:
       gpu.screen.x1 = data & 0xfff;
@@ -769,6 +778,21 @@ void GPU_updateLace(void)
         return;
       gpu.frameskip.active = 0;
     }
+    gpu.frameskip.frame_ready = 0;
+  }
+  else if (gpu.frameskip.allow) {
+    // X7 Game: frame skip off sent the screen out in every vblank in which
+    // anything at all was drawn. A 30 fps game draws its next picture
+    // somewhere else for two vblanks (or over the fields of a 480-line
+    // screen) and then flips, so each picture went out twice, the second
+    // time unchanged (or half drawn): about 1.6 ms a picture on the R36SX.
+    // Now it goes out once per flip, as with frame skip on, while the game
+    // draws outside the displayed area or is interlaced ("allow"). A game
+    // that draws into the displayed area, or has not flipped for 9 frames,
+    // is shown in every vblank it draws in, as before.
+    if (!gpu.frameskip.frame_ready
+        && *gpu.state.frame_count - gpu.frameskip.last_flip_frame < 9)
+      return;
     gpu.frameskip.frame_ready = 0;
   }
 
