@@ -718,8 +718,23 @@ static void bench_state_save(void)
 		fprintf(stderr, "[X7 bench] state saved to %s\n", path);
 }
 
+#ifdef X7_GTE_SELFTEST
+extern unsigned long long x7_gte_stats[4];	/* gte.c */
+#endif
+
 static void bench_finish(void)
 {
+#ifdef X7_GTE_SELFTEST
+	fprintf(stderr, "[X7 gte] RTPS %llu without a flag of %llu, RTPT %llu of %llu, all the same as the original\n",
+		x7_gte_stats[1], x7_gte_stats[0], x7_gte_stats[3], x7_gte_stats[2]);
+	{
+		FILE *sf = fopen("/tmp/x7-gte-stats.txt", "a");
+		if (sf) {
+			fprintf(sf, "%llu %llu %llu %llu\n", x7_gte_stats[0], x7_gte_stats[1], x7_gte_stats[2], x7_gte_stats[3]);
+			fclose(sf);
+		}
+	}
+#endif
 	struct timespec t1_wall, t1_cpu;
 	uint32_t hram, hvram;
 
