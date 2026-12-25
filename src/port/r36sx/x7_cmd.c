@@ -502,7 +502,9 @@ void x7_cmd_write_last(const char *result)
 	if (!info_ready)
 		return;
 	snprintf(info_last, sizeof(info_last), "%s", result ? result : "");
-	write_info_file();
+	if (write_info_file() != 0)
+		fprintf(stderr, "x7: could not write last=%s to %s\n",
+			info_last, info_path);
 }
 
 /* One description, with the separators of the line format turned into

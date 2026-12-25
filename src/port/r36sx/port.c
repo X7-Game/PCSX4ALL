@@ -45,8 +45,10 @@
 #include "r3000a.h"
 #include "plugins.h"
 #include "plugin_lib.h"
+#include "psxevents.h"
 #include "perfmon.h"
 #include "cheat.h"
+#include "cdrom.h"
 #include "cdrom_hacks.h"
 #include "sio.h"
 #include "x7_hw.h"
@@ -876,21 +878,47 @@ static void enter_menu(void)
 /* This runs from EmuUpdate(), inside the recompiler: only ask for the
  * reset here. Clearing recRAM now would pull the block being executed
  * out from under the CPU. Force the next branch test and leave. */
+static uint_fast8_t x7_reset_busy;
+
 static void cmd_reset(void)
 {
+	/* one reset at a time: a second RESET during one is ignored */
+	if (x7_reset_busy)
+		return;
 	x7_reset_pending = 1;
 	psxRegs.io_cycle_counter = 0;
 }
 
-/* The safe point: Execute() has unwound its dispatch loop, so no
- * recompiled block is on the stack. A card is synced first, a queued save
- * is drained, a queued load was already dropped, then psxReset() clears
- * the dynarec block cache through psxCpu->Reset(). */
+/* The safe point: Execute() has unwound its loop, so no interpreter or
+ * recompiled block is on the stack. Stop the audio (CDDA and any SPU
+ * voices still playing from the old game), sync the cards and drain a
+ * queued save (a queued load was already dropped), then restart exactly
+ * as a cold start does: psxReset() and, with a real BIOS, LoadCdrom(). */
 static void x7_reset_perform(void)
 {
+	x7_reset_busy = 1;
+	pl_pause();
+	CDR_stop();		/* stop the CDDA stream */
+	SPU_async(psxRegs.cycle, 0);	/* flush what the SPU still has */
 	sioSyncMcds();
 	x7_cmd_drain_saves();
 	psxReset();
+	x7_reset_pending = 0;	/* cleared only once the reset is done */
+	/* cdrfilename is main()'s local; the plugin holds the same name */
+	{
+		const char *iso = GetIsoFile();
+	if (iso && iso[0] != '\0') {
+		check_spec_bios();
+		if (LoadCdrom() == -1) {
+			printf("Reset: could not reload the disc image.\n");
+		} else {
+			cheat_load();
+		}
+	}
+	}
+	CheckforCDROMid_applyhacks();
+	pl_resume();
+	x7_reset_busy = 0;
 }
 
 static void cmd_menu_toggle(void)
@@ -1730,7 +1758,6 @@ int main (int argc, char **argv)
 			psxCpu->Execute();
 			if (!x7_reset_pending)
 				break;
-			x7_reset_pending = 0;
 			x7_reset_perform();
 		}
 	}

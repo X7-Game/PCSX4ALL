@@ -956,13 +956,22 @@ static void intReset(void) {
 }
 
 static void intExecute(void) {
-	for (;;)
+	for (;;) {
+		/* X7 Game: a deferred Reset is handled outside Execute(); return to
+		 * main() as the recompiler's dispatch loops do. */
+		if (x7_reset_pending)
+			return;
 		execI();
+	}
 }
 
 static void intExecuteBlock(unsigned target_pc) {
 	branch2 = 0;
-	do{ execI(); }while(psxRegs.pc!=target_pc);
+	do {
+		if (x7_reset_pending)
+			return;
+		execI();
+	} while (psxRegs.pc != target_pc);
 }
 
 static void intClear(uint32_t Addr, uint32_t Size) {
