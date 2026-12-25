@@ -26,6 +26,7 @@
 
 #define _IN_SPU
 
+#include <assert.h>
 #include "externals.h"
 #include "registers.h"
 #include "out.h"
@@ -1311,13 +1312,19 @@ void ClearWorkingState(void)
 
 /* X7 Game: stop the voices of the game being reset. ClearWorkingState()
  * only rewinds the mixing buffer; the channel-on flags keep old voices
- * feeding it until the new game writes its SPU registers. */
+ * feeding it until the new game writes its SPU registers. XA and CDDA
+ * samples queued by the old game must go too. This runs on the main thread
+ * at the reset safe point: the SPU worker must be off (the R36SX port sets
+ * iUseThread=0) or it would race these fields - sync it before enabling it. */
 void CALLBACK SPUclear_running(void)
 {
+ assert(!spu_config.iUseThread);
  ClearWorkingState();
  spu.dwNewChannel = 0;
  spu.dwChannelOn = 0;
  spu.dwChannelDead = 0;
+ spu.XAPlay = spu.XAFeed = spu.XAStart;
+ spu.CDDAPlay = spu.CDDAFeed = spu.CDDAStart;
 }
 
 // SETUPSTREAMS: init most of the spu buffers

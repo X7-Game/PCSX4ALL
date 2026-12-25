@@ -519,6 +519,13 @@ void x7_cmd_write_last(const char *result)
 			info_last, info_path);
 }
 
+/* The current last= result, so a caller rewriting the emu/state/cheats
+ * fields can put it back (write_info() clears it, as the tests expect). */
+const char *x7_cmd_last(void)
+{
+	return info_last;
+}
+
 /* One description, with the separators of the line format turned into
  * spaces. */
 static void write_desc(FILE *f, const char *desc)

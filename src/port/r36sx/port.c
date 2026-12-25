@@ -892,40 +892,67 @@ static void cmd_reset(void)
  * a reset reloads the cheat file and the disc-ID hacks, which must not
  * undo a choice made in this session */
 static int *cheat_was;
+static char (*cheat_was_name)[37];	/* names go with the toggles: order can change */
 static int cheat_was_n;
 static int analog_at_start;
+
+static void cheats_forget(void)
+{
+	free(cheat_was);
+	cheat_was = NULL;
+	free(cheat_was_name);
+	cheat_was_name = NULL;
+}
 
 static void cheats_remember(void)
 {
 	const cheat_t *ch = cheat_get();
 	int i;
 
-	free(cheat_was);
-	cheat_was = NULL;
+	cheats_forget();
 	cheat_was_n = ch ? ch->num_entries : 0;
-	if (cheat_was_n)
+	if (cheat_was_n) {
 		cheat_was = malloc((size_t)cheat_was_n * sizeof(int));
+		cheat_was_name = malloc((size_t)cheat_was_n * sizeof(*cheat_was_name));
+	}
 	for (i = 0; i < cheat_was_n; i++) {
-		if (!cheat_was)
+		if (!cheat_was || !cheat_was_name)
 			break;
 		cheat_was[i] = ch->entries[i].user_enabled;
+		/* name[0] is the on/M marker cheat_toggle() rewrites: remember
+		 * the description only, which survives a cheat-file reload.
+		 * name+2 is at most 34 chars, the copy holds 36 + NUL (37). */
+		snprintf(cheat_was_name[i], sizeof(cheat_was_name[i]), "%s",
+			 ch->entries[i].name + 2);
 	}
 }
 
 static void cheats_restore(void)
 {
 	const cheat_t *ch = cheat_get();
-	int i;
+	char last[32];
+	int i, j;
 
-	if (ch)
-		for (i = 0; i < cheat_was_n && i < ch->num_entries; i++)
-			if (cheat_was[i] != ch->entries[i].user_enabled &&
-			    x7_cmd_cheat_switchable(ch->entries[i].user_enabled))
-				cheat_toggle(i);
-	free(cheat_was);
-	cheat_was = NULL;
-	/* the FN menu reads this file: it must show the same toggles again */
+	snprintf(last, sizeof(last), "%s", x7_cmd_last());
+	if (ch && cheat_was && cheat_was_name)
+		for (i = 0; i < cheat_was_n; i++) {
+			/* the reloaded file may reorder entries: match by name,
+			 * not by the index remembered at reset */
+			for (j = 0; j < ch->num_entries; j++)
+				if (!strcmp(cheat_was_name[i],
+					    ch->entries[j].name + 2))
+					break;
+			if (j < ch->num_entries &&
+			    cheat_was[i] != ch->entries[j].user_enabled &&
+			    x7_cmd_cheat_switchable(ch->entries[j].user_enabled))
+				cheat_toggle(j);
+		}
+	cheats_forget();
+	/* write_status_files() clears last=: put the drained save's result
+	 * back after it, so POWER still sees "save N ok". */
 	write_status_files();
+	if (last[0])
+		x7_cmd_write_last(last);
 }
 
 /* The safe point: Execute() has unwound its loop, so no interpreter or
@@ -960,13 +987,15 @@ static void x7_reset_perform(void)
 	psxReset();
 	x7_reset_pending = 0;	/* cleared only once the reset is done */
 	if (iso && iso[0] != '\0') {
-		if (LoadCdrom() == -1)
+		if (LoadCdrom() == -1) {
 			printf("Reset: could not reload the disc image.\n");
-		else {
+			cheats_forget();
+		} else {
 			cheat_load();
 			cheats_restore();
 		}
-	}
+	} else
+		cheats_forget();		/* no disc: nothing to restore */
 	CheckforCDROMid_applyhacks();
 	/* a disc hack may set the analog mode, but not over the player's choice */
 	if (analog != analog_at_start)
