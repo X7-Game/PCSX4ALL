@@ -20,9 +20,15 @@
 
 #include "psxcommon.h"
 #include "plugin_lib/plugin_lib.h"
+#ifdef R36SX
+#include "port/r36sx/x7_bench.h"
+#endif
 
 void EmuUpdate()
 {
+#ifdef R36SX
+	x7_bench_frame();	/* X7 Game benchmark mode: counts, may end the run */
+#endif
 	pl_frame_limit();
 
 	// Update controls

@@ -28,20 +28,26 @@ extern uint32_t new_height;
 #endif
 
 struct gpu_unai_config_t {
-	uint8_t pixel_skip:1;     // If 1, allows skipping rendering pixels that
-	                          //  would not be visible when a high horizontal
-	                          //  resolution PS1 video mode is set.
-	                          //  Only applies to devices with low resolutions
-	                          //  like 320x240. Should not be used if a
-	                          //  down-scaling framebuffer blitter is in use.
-	                          //  Can cause gfx artifacts if game reads VRAM
-	                          //  to do framebuffer effects.
+	uint8_t pixel_skip:1;     // X7 Game 'half-width': in the 512- and
+	                          //  640-wide video modes, shaded and textured
+	                          //  polygons work out one pixel for two
+	                          //  columns where the texture is stretched.
+	                          //  Every pixel is still written, so nothing
+	                          //  that reads VRAM changes. (It used to skip
+	                          //  the pixels a 320-wide screen's simple
+	                          //  downscaler would drop.)
 
 	uint8_t ilace_force:3;    // Option to force skipping rendering of lines,
 	                          //  for very slow platforms. Value will be
 	                          //  assigned to 'ilace_mask' in gpu_unai struct.
 	                          //  Normally 0. Value '1' will skip rendering
 	                          //  odd lines.
+
+	uint8_t half480:1;        // X7 Game: in 480-line video modes, draw
+	                          //  only the even lines of the frame buffer
+	                          //  (the video output shows each twice).
+	                          //  About half the drawing work; half the
+	                          //  vertical detail. See update_ilace_mask().
 
 	uint8_t lighting:1;
 	uint8_t fast_lighting:1;

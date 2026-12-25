@@ -68,6 +68,11 @@ enum MemcardNum {
  * (Emulator code should use these when possible/appropriate)
  */
 void sioSyncMcds(void);
+/* Signal-safe last resort (power-off, crash): writes the memcards that have
+ * unsaved changes straight from memory, with system calls only. */
+void sioEmergencyFlushMcds(void);
+/* True while a memcard has writes not yet flushed (a save in progress). */
+uint_fast8_t sioMcdBusy(void);
 int sioMcdWrite(enum MemcardNum mcd_num, const char *src, uint32_t adr, int size);
 int sioMcdRead(enum MemcardNum mcd_num, char *dst, uint32_t adr, int size);
 char* sioMcdDataPtr(enum MemcardNum mcd_num);

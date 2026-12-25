@@ -43,6 +43,8 @@ void gpuSetTexture(uint16_t tpage)
 	gpu_unai.BLEND_MODE  = ((tpage>>5) & 3) << 3;
 	gpu_unai.TEXT_MODE   = (tmode + 1) << 5; // gpu_unai.TEXT_MODE should be values 1..3, so add one
 	gpu_unai.TBA = &((uint16_t*)gpu_unai.vram)[FRAME_OFFSET(tx, ty)];
+	gpu_unai.TBA4 = (const uint8_t*)gpu_unai.TBA;
+	gpu_unai.tex4_rs = 11;
 }
 
 ///////////////////////////////////////////////////////////////////////////////

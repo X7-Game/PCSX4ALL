@@ -41,7 +41,6 @@
  */
 static uint8_t emit_const_hw_store(uint32_t addr, uint32_t r2, uint32_t opcode, uint8_t *C_func_called)
 {
-	uint32_t rs = _fRs_(opcode);
 	uint8_t direct = 0;
 	uint8_t indirect = 0;
 	uint32_t upper = addr >> 16;
@@ -396,8 +395,9 @@ static uint8_t emit_const_hw_store(uint32_t addr, uint32_t r2, uint32_t opcode, 
 
 	if (indirect)
 	{
-		int16_t imm = _fImm_(opcode);
-		uint32_t r1 = regMipsToHost(rs, REG_LOAD, REG_REGISTER);
+		// $a0 = addr, the known constant address. Not base + imm: the
+		//  base register is a constant that may be in no host register
+		//  (a LUI+load pair is emitted as one load, LUI skipped).
 		switch (width) {
 			case 0:
 			{
@@ -405,7 +405,7 @@ static uint8_t emit_const_hw_store(uint32_t addr, uint32_t r2, uint32_t opcode, 
 				//  Probably never encountered. We'll try to support it anyway..
 
 				uint32_t insn = opcode & 0xfc000000;
-				ADDIU(MIPSREG_A0, r1, imm);
+				LI32(MIPSREG_A0, addr);
 #ifdef HAVE_MIPS32R2_EXT_INS
 				JAL(psxHwRead32);               // result in MIPSREG_V0
 				INS(MIPSREG_A0, 0, 0, 2);       // <BD> clear 2 lower bits of $a0
@@ -415,7 +415,7 @@ static uint8_t emit_const_hw_store(uint32_t addr, uint32_t r2, uint32_t opcode, 
 				SLL(MIPSREG_A0, MIPSREG_A0, 2); // <BD> clear lower 2 bits of $a0
 #endif
 
-				ADDIU(MIPSREG_A0, r1, imm);
+				LI32(MIPSREG_A0, addr);
 
 				if (insn == 0xa8000000)   // SWL
 					LUI(TEMP_2, ADR_HI(SWL_MASKSHIFT));
@@ -459,22 +459,21 @@ static uint8_t emit_const_hw_store(uint32_t addr, uint32_t r2, uint32_t opcode, 
 				break;
 			}
 			case 8:
-				ADDIU(MIPSREG_A0, r1, imm);
+				LI32(MIPSREG_A0, addr);
 				JAL(psxHwWrite8);
 				ANDI(MIPSREG_A1, r2, 0xff);  // <BD>
 				break;
 			case 16:
-				ADDIU(MIPSREG_A0, r1, imm);
+				LI32(MIPSREG_A0, addr);
 				JAL(psxHwWrite16);
 				ANDI(MIPSREG_A1, r2, 0xffff);  // <BD>
 				break;
 			case 32:
-				ADDIU(MIPSREG_A0, r1, imm);
+				LI32(MIPSREG_A0, addr);
 				JAL(psxHwWrite32);
 				MOV(MIPSREG_A1, r2);  // <BD>
 				break;
 		}
-		regUnlock(r1);
 		*C_func_called = 1;
 	}
 
@@ -839,9 +838,9 @@ static uint8_t emit_const_hw_load(uint32_t addr, uint32_t r2, uint32_t opcode, u
 
 	if (indirect)
 	{
-		int16_t imm = _fImm_(opcode);
-		uint32_t rs = _fRs_(opcode);
-		uint32_t r1 = regMipsToHost(rs, REG_LOAD, REG_REGISTER);
+		// $a0 = addr, the known constant address. Not base + imm: the
+		//  base register is a constant that may be in no host register
+		//  (a LUI+load pair is emitted as one load, LUI skipped).
 		switch (width) {
 			case 0:
 			{
@@ -849,7 +848,7 @@ static uint8_t emit_const_hw_load(uint32_t addr, uint32_t r2, uint32_t opcode, u
 				//  Probably never encountered. We'll try to support it anyway..
 
 				uint32_t insn = opcode & 0xfc000000;
-				ADDIU(MIPSREG_A0, r1, imm);
+				LI32(MIPSREG_A0, addr);
 #ifdef HAVE_MIPS32R2_EXT_INS
 				JAL(psxHwRead32);           // result in MIPSREG_V0
 				INS(MIPSREG_A0, 0, 0, 2);   // <BD> clear 2 lower bits of $a0 (using branch delay slot)
@@ -859,7 +858,7 @@ static uint8_t emit_const_hw_load(uint32_t addr, uint32_t r2, uint32_t opcode, u
 				SLL(MIPSREG_A0, MIPSREG_A0, 2); // <BD> clear lower 2 bits of $a0
 #endif
 
-				ADDIU(MIPSREG_A0, r1, imm);
+				LI32(MIPSREG_A0, addr);
 
 				if (insn == 0x88000000) // LWL
 					LUI(TEMP_2, ADR_HI(LWL_MASKSHIFT));
@@ -897,8 +896,9 @@ static uint8_t emit_const_hw_load(uint32_t addr, uint32_t r2, uint32_t opcode, u
 				break;
 			}
 			case 8:
+				LUI(MIPSREG_A0, addr >> 16);
 				JAL(psxHwRead8);
-				ADDIU(MIPSREG_A0, r1, imm);  // <BD>
+				ORI(MIPSREG_A0, MIPSREG_A0, addr & 0xffff);  // <BD>
 				if (rt) {
 					if (sign_extend) {
 #ifdef HAVE_MIPS32R2_SEB_SEH
@@ -913,8 +913,9 @@ static uint8_t emit_const_hw_load(uint32_t addr, uint32_t r2, uint32_t opcode, u
 				}
 				break;
 			case 16:
+				LUI(MIPSREG_A0, addr >> 16);
 				JAL(psxHwRead16);
-				ADDIU(MIPSREG_A0, r1, imm);  // <BD>
+				ORI(MIPSREG_A0, MIPSREG_A0, addr & 0xffff);  // <BD>
 				if (rt) {
 					if (sign_extend) {
 #ifdef HAVE_MIPS32R2_SEB_SEH
@@ -929,14 +930,14 @@ static uint8_t emit_const_hw_load(uint32_t addr, uint32_t r2, uint32_t opcode, u
 				}
 				break;
 			case 32:
+				LUI(MIPSREG_A0, addr >> 16);
 				JAL(psxHwRead32);
-				ADDIU(MIPSREG_A0, r1, imm);  // <BD>
+				ORI(MIPSREG_A0, MIPSREG_A0, addr & 0xffff);  // <BD>
 				if (rt) {
 					MOV(r2, MIPSREG_V0);
 				}
 				break;
 		}
-		regUnlock(r1);
 		*C_func_called = 1;
 	}
 

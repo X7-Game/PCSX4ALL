@@ -195,6 +195,14 @@ struct gpu_unai_t {
 	uint16_t* TBA;              // Ptr to current texture in VRAM
 	uint16_t* CBA;              // Ptr to current CLUT in VRAM
 
+	// X7 Game: 4-bit polygon textures are read from a packed copy of their
+	//  texture page (rows 128 bytes apart instead of VRAM's 2048), which fits
+	//  the cache and the TLB. TBA4 is the texel base the 4-bit polygon spans
+	//  use, tex4_rs its row shift: 7 for a packed copy, 11 for VRAM itself
+	//  (gpulib_if.cpp decides per primitive; the standalone GPU uses VRAM).
+	const uint8_t* TBA4;
+	uint32_t tex4_rs;
+
 	////////////////////////////////////////////////////////////////////////////
 	//  Inner Loop parameters
 
@@ -223,10 +231,9 @@ struct gpu_unai_t {
 	////////////////////////////////////////////////////////////////////////////
 
 
-	uint8_t blit_mask;           // Determines what pixels to skip when rendering.
-	                        //  Only useful on low-resolution devices using
-	                        //  a simple pixel-dropping downscaler for PS1
-	                        //  high-res modes. See 'pixel_skip' option.
+	uint8_t blit_mask;           // Not 0: polygons are drawn half-width (the
+	                        //  'pixel_skip' option, in a 512- or 640-wide
+	                        //  video mode). See CF_BLITMASK in gpu_inner.h.
 
 	uint8_t ilace_mask;          // Determines what lines to skip when rendering.
 	                        //  Normally 0 when PS1 240 vertical res is in

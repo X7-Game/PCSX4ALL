@@ -15,7 +15,9 @@
 #include "cdrom_hacks.h"
 #include "cheat.h"
 
+#ifndef NO_SDL
 #include <SDL.h>
+#endif
 
 /* MAXPATHLEN inclusion */
 #ifdef __MINGW32__
@@ -48,11 +50,27 @@ enum  {
 };
 
 #define _KEY_BACK   (KEY_SELECT|KEY_B)
+
+#ifdef R36SX
+#define QUIT_LABEL "Quit to game list"
+#else
+#define QUIT_LABEL "Quit"
+#endif
+
 extern char sstatesdir[MAXPATHLEN];
 static int saveslot = -1;
 static uint16_t* sshot_img; // Ptr to active image in savestate menu
 static int sshot_img_num;   // Which slot above image is loaded for
 
+#ifdef NO_SDL
+/* The port reads the buttons (port.h): the KEY_* bits held now. */
+static inline void key_reset() { port_menu_keys_reset(); }
+
+static unsigned int key_read(void)
+{
+	return port_menu_keys();
+}
+#else
 static uint32_t ret = 0;
 
 static inline void key_reset() { ret = 0; }
@@ -114,6 +132,7 @@ static unsigned int key_read(void)
 
 	return ret;
 }
+#endif /* NO_SDL */
 
 struct dir_item {
 	char	*name;
@@ -1040,7 +1059,7 @@ static MENUITEM gui_GameMenuItems[] =
   {(char *)"GPU settings", &gui_GPUSettings, NULL, NULL, NULL},
   {(char *)"SPU settings", &gui_SPUSettings, NULL, NULL, NULL},
   {(char *)"Core settings", &gui_Settings, NULL, NULL, NULL},
-  {(char *)"Quit", &gui_Quit, NULL, NULL, NULL},
+  {(char *)QUIT_LABEL, &gui_Quit, NULL, NULL, NULL},
   {0}
 };
 static MENUITEM gui_GameMenuItems_WithCheats[] =
@@ -1052,7 +1071,7 @@ static MENUITEM gui_GameMenuItems_WithCheats[] =
   {(char *)"SPU settings", &gui_SPUSettings, NULL, NULL, NULL},
   {(char *)"Core settings", &gui_Settings, NULL, NULL, NULL},
   {(char *)"Cheats", &gui_Cheats, NULL, NULL, NULL},
-  {(char *)"Quit", &gui_Quit, NULL, NULL, NULL},
+  {(char *)QUIT_LABEL, &gui_Quit, NULL, NULL, NULL},
   {0}
 };
 
@@ -1555,6 +1574,7 @@ static void videoscaling_hint() {
 #endif //USE_GPULIB
 
 #ifdef GPU_UNAI
+#ifndef R36SX /* no effect without a hardware scaler */
 static int ntsc_fix_alter(uint32_t keys)
 {
 	if (keys & KEY_RIGHT) {
@@ -1574,6 +1594,7 @@ static char *ntsc_fix_show()
 	sprintf(buf, "%s", gpu_unai_config_ext.ntsc_fix ? "on" : "off");
 	return buf;
 }
+#endif /* !R36SX */
 
 static int interlace_alter(uint32_t keys)
 {
@@ -1594,6 +1615,54 @@ static char *interlace_show()
 	sprintf(buf, "%s", gpu_unai_config_ext.ilace_force == true ? "on" : "off");
 	return buf;
 }
+
+#ifdef USE_GPULIB
+/* X7 Game: 480-line video modes (Tekken 3, Bloody Roar II, ...) drawn at
+ * half the lines, each shown twice: about half the drawing work */
+static int half480_alter(uint32_t keys)
+{
+	if (keys & KEY_RIGHT)
+		gpu_unai_config_ext.half480 = 1;
+	else if (keys & KEY_LEFT)
+		gpu_unai_config_ext.half480 = 0;
+	return 0;
+}
+
+static char *half480_show()
+{
+	static char buf[16];
+	sprintf(buf, "%s", gpu_unai_config_ext.half480 ? "half" : "full");
+	return buf;
+}
+
+static void half480_hint()
+{
+	port_printf(2 * 8, 10 * 8, "Faster 480-line games, less detail");
+}
+
+/* X7 Game: in the 512- and 640-wide video modes, shaded and textured
+ * polygons with stretched textures are drawn two columns at a time */
+static int halfwidth_alter(uint32_t keys)
+{
+	if (keys & KEY_RIGHT)
+		gpu_unai_config_ext.pixel_skip = 1;
+	else if (keys & KEY_LEFT)
+		gpu_unai_config_ext.pixel_skip = 0;
+	return 0;
+}
+
+static char *halfwidth_show()
+{
+	static char buf[16];
+	sprintf(buf, "%s", gpu_unai_config_ext.pixel_skip ? "half" : "full");
+	return buf;
+}
+
+static void halfwidth_hint()
+{
+	port_printf(2 * 8, 10 * 8, "Faster 512-wide games, softer 3D");
+}
+#endif
 
 static int dithering_alter(uint32_t keys)
 {
@@ -1709,7 +1778,8 @@ static int gpu_settings_defaults()
 	gpu_unai_config_ext.frameskip_count = 0;
 #endif
 	gpu_unai_config_ext.ilace_force = 0;
-	gpu_unai_config_ext.pixel_skip = 1;
+	gpu_unai_config_ext.half480 = 1;
+	gpu_unai_config_ext.pixel_skip = 0;
 	gpu_unai_config_ext.lighting = 1;
 	gpu_unai_config_ext.fast_lighting = 1;
 	gpu_unai_config_ext.blending = 1;
@@ -1731,8 +1801,14 @@ static MENUITEM gui_GPUSettingsItems[] = {
 	#endif
 #endif
 #ifdef GPU_UNAI
+#ifndef R36SX
 	{(char *)"NTSC Resolution Fix  ", NULL, &ntsc_fix_alter, &ntsc_fix_show, NULL},
+#endif
 	{(char *)"Interlace            ", NULL, &interlace_alter, &interlace_show, NULL},
+#ifdef USE_GPULIB
+	{(char *)"Hi-res lines         ", NULL, &half480_alter, &half480_show, half480_hint},
+	{(char *)"Hi-res width         ", NULL, &halfwidth_alter, &halfwidth_show, halfwidth_hint},
+#endif
 	{(char *)"Dithering            ", NULL, &dithering_alter, &dithering_show, NULL},
 	{(char *)"Lighting             ", NULL, &lighting_alter, &lighting_show, NULL},
 	{(char *)"Fast lighting        ", NULL, &fast_lighting_alter, &fast_lighting_show, NULL},
@@ -2074,7 +2150,14 @@ static void ShowMenu(MENU *menu)
 	port_printf(menu->x - 3 * 8, menu->y + cur * 10, "-->");
 
 	// general copyrights info
-#if defined(RG350)
+#if defined(R36SX)
+	port_printf(8 * 8, 10, "pcsx4all 2.4 for X7 Game");
+	/* with the frontend's own menu, FN is never this menu's: B goes back */
+	if (x7_external_menu())
+		port_printf(7 * 8, 230, "A: OK   B: Back");
+	else
+		port_printf(7 * 8, 230, "A: OK   B: Back   FN: Game");
+#elif defined(RG350)
 	port_printf(8 * 8, 10, "pcsx4all 2.4 for RG350");
 #else
 	port_printf(8 * 8, 10, "pcsx4all 2.4 for GCW-Zero");

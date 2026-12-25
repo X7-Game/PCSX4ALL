@@ -170,9 +170,35 @@ GPU_INLINE uint32_t gpuLightingRGB24(uint32_t gCol)
 ////////////////////////////////////////////////////////////////////////////////
 GPU_INLINE uint16_t gpuLightingTXT(uint16_t uSrc, uint8_t r5, uint8_t g5, uint8_t b5)
 {
+#if defined(__mips_dsp) && (__mips_isa_rev >= 2)
+	// See gpuLightingTXTGouraud(). The light is the same for the whole
+	// polygon, so it goes into the table addresses (computed once outside
+	// the span loop) and only the texel part of each index is left here.
+	const uint8_t *lr = gpu_unai.LightLUT + r5;
+	const uint8_t *lg = gpu_unai.LightLUT + g5;
+	const uint8_t *lb = gpu_unai.LightLUT + b5;
+	uint32_t r, g, b;
+	__asm__ (
+		"sll   %[r], %[src], 5      \n"
+		"andi  %[g], %[src], 0x3e0  \n"
+		"srl   %[b], %[src], 5      \n"
+		"andi  %[r], %[r], 0x3e0    \n"
+		"andi  %[b], %[b], 0x3e0    \n"
+		"lbux  %[r], %[r](%[lr])    \n"
+		"lbux  %[g], %[g](%[lg])    \n"
+		"lbux  %[b], %[b](%[lb])    \n"
+		"ins   %[r], %[g], 5, 5     \n"
+		"ins   %[r], %[b], 10, 5    \n"
+		: [r] "=&r" (r), [g] "=&r" (g), [b] "=&r" (b)
+		: [src] "r" ((uint32_t)uSrc),
+		  [lr] "r" (lr), [lg] "r" (lg), [lb] "r" (lb)
+		: "memory");
+	return r;
+#else
 	return (gpu_unai.LightLUT[((uSrc&0x7C00)>>5) | b5] << 10) |
 	       (gpu_unai.LightLUT[ (uSrc&0x03E0)     | g5] <<  5) |
 	       (gpu_unai.LightLUT[((uSrc&0x001F)<<5) | r5]      );
+#endif
 }
 
 
@@ -192,9 +218,37 @@ GPU_INLINE uint16_t gpuLightingTXT(uint16_t uSrc, uint8_t r5, uint8_t g5, uint8_
 ////////////////////////////////////////////////////////////////////////////////
 GPU_INLINE uint16_t gpuLightingTXTGouraud(uint16_t uSrc, uint32_t gCol)
 {
+#if defined(__mips_dsp) && (__mips_isa_rev >= 2)
+	// The same three lookups with MIPS32r2 bit-field ops and the DSP ASE's
+	// indexed byte load: 13 instructions instead of 22 in the hottest span
+	// loop. Each index is texel component << 5 | light component; LightLUT
+	// entries are at most 31, so 'ins' puts them together as the ORs do.
+	uint32_t r, g, b, t0, t1;
+	__asm__ (
+		"srl   %[r], %[gc], 27      \n"
+		"ext   %[g], %[gc], 16, 5   \n"
+		"ext   %[b], %[gc], 5, 5    \n"
+		"srl   %[t0], %[src], 5     \n"
+		"srl   %[t1], %[src], 10    \n"
+		"ins   %[r], %[src], 5, 5   \n"
+		"ins   %[g], %[t0], 5, 5    \n"
+		"ins   %[b], %[t1], 5, 5    \n"
+		"lbux  %[r], %[r](%[lut])   \n"
+		"lbux  %[g], %[g](%[lut])   \n"
+		"lbux  %[b], %[b](%[lut])   \n"
+		"ins   %[r], %[g], 5, 5     \n"
+		"ins   %[r], %[b], 10, 5    \n"
+		: [r] "=&r" (r), [g] "=&r" (g), [b] "=&r" (b),
+		  [t0] "=&r" (t0), [t1] "=&r" (t1)
+		: [gc] "r" (gCol), [src] "r" ((uint32_t)uSrc),
+		  [lut] "r" (gpu_unai.LightLUT)
+		: "memory");
+	return r;
+#else
 	return (gpu_unai.LightLUT[((uSrc&0x7C00)>>5) | ((gCol>> 5)&0x1F)]<<10) |
 	       (gpu_unai.LightLUT[ (uSrc&0x03E0)     | ((gCol>>16)&0x1F)]<< 5) |
 	       (gpu_unai.LightLUT[((uSrc&0x001F)<<5) |  (gCol>>27)      ]    );
+#endif
 }
 
 

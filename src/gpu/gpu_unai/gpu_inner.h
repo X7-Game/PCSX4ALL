@@ -24,6 +24,11 @@
 
 ///////////////////////////////////////////////////////////////////////////////
 //  Option Masks (CF template paramter)
+// Texel prefetch distance in pixels for textured polygon spans (0: off)
+#ifndef GPU_UNAI_TEX_PREFETCH
+#define GPU_UNAI_TEX_PREFETCH 0
+#endif
+
 #define  CF_LIGHT     ((CF>> 0)&1) // Lighting
 #define  CF_BLEND     ((CF>> 1)&1) // Blending
 #define  CF_MASKCHECK ((CF>> 2)&1) // Mask bit check
@@ -32,9 +37,10 @@
 #define  CF_GOURAUD   ((CF>> 7)&1) // Gouraud shading
 #define  CF_MASKSET   ((CF>> 8)&1) // Mask bit set
 #define  CF_DITHER    ((CF>> 9)&1) // Dithering
-#define  CF_BLITMASK  ((CF>>10)&1) // blit_mask check (skip rendering pixels
-                                   //  that wouldn't end up displayed on
-                                   //  low-res screen using simple downscaler)
+#define  CF_BLITMASK  ((CF>>10)&1) // X7 Game half-width: one pixel is worked
+                                   //  out for two columns (it was the
+                                   //  blit_mask check: pixels that a simple
+                                   //  downscaler drops were not drawn)
 
 #ifdef __arm__
 #ifndef ENABLE_GPU_ARMV7
@@ -331,9 +337,59 @@ const PT gpuTileSpanDrivers[32] = {
 ///////////////////////////////////////////////////////////////////////////////
 //  GPU Sprites innerloops generator
 
+// CLUT entry of a 4-bit texel, ci2 = texel * 2. With the DSP ASE, lhx
+// takes base + index without an add; it sign-extends, so the value is zero
+// only if the entry is, and a 16-bit store keeps the low half.
+static inline uint32_t gpuClut4(const uint16_t *cba, uint32_t ci2)
+{
+#if defined(__mips_dsp) && (__mips_isa_rev >= 2)
+	uint32_t c;
+	__asm__ ("lhx %0, %1(%2)" : "=r" (c)
+	         : "r" (ci2), "r" (cba), "m" (*(const uint16_t (*)[16])cba));
+	return c;
+#else
+	return *(const uint16_t *)((const uint8_t *)cba + ci2);
+#endif
+}
+
 template<int CF>
 static void gpuSpriteSpanFn(uint16_t *pDst, uint32_t count, uint8_t* pTxt, uint32_t u0)
 {
+	// Plain 4-bit sprites (no lighting, blending or mask test), most of a
+	// 2D game's frame: both texels of a byte from one load, two pixels a
+	// step. Texture window masks keep bit 0 (gpu_command.h), so a byte's
+	// two texels are always next to each other. Each texel byte is read
+	// once for both pixels, as a texture cache would, so a sprite drawn
+	// over its own texture can read differently than the loop below.
+	if (CF_TEXTMODE==1 && !CF_LIGHT && !CF_BLEND && !CF_MASKCHECK) {
+		const uint32_t msb = CF_MASKSET ? 0x8000 : 0;
+		const uint32_t u_mask = gpu_unai.TextureWindow[2];
+		const uint16_t *cba = gpu_unai.CBA;
+		uint32_t c;
+
+		if (u0 & 1) {  // starts on a high texel
+			c = gpuClut4(cba, (pTxt[(u0 & u_mask) >> 1] >> 3) & 0x1e);
+			if (c) *pDst = c | msb;
+			if (!--count) return;
+			pDst++; u0++;
+		}
+		const uint32_t u_end = u0 + (count & ~1u);
+#pragma GCC unroll 2
+		while (u0 != u_end) {
+			const uint32_t rgb = pTxt[(u0 & u_mask) >> 1];
+			const uint32_t c0 = gpuClut4(cba, (rgb << 1) & 0x1e);
+			const uint32_t c1 = gpuClut4(cba, (rgb >> 3) & 0x1e);
+			if (c0) pDst[0] = c0 | msb;
+			if (c1) pDst[1] = c1 | msb;
+			pDst += 2; u0 += 2;
+		}
+		if (count & 1) {  // ends on a low texel
+			c = gpuClut4(cba, (pTxt[(u0 & u_mask) >> 1] << 1) & 0x1e);
+			if (c) *pDst = c | msb;
+		}
+		return;
+	}
+
 	// Blend func can save an operation if it knows uSrc MSB is unset.
 	//  Untextured prims can always skip (source color always comes with MSB=0).
 	//  For textured prims, lighting funcs always return it unset. (bonus!)
@@ -465,7 +521,15 @@ static void gpuPolySpanFn(const gpu_unai_t &gpu_unai, uint16_t *pDst, uint32_t c
 	//  Untextured prims can always skip this (src color MSB is always 0).
 	//  For textured prims, lighting funcs always return it unset. (bonus!)
 	const uint_fast8_t skip_uSrc_mask = (!CF_TEXTMODE) || CF_LIGHT;
-	uint32_t bMsk; if (CF_BLITMASK) bMsk = gpu_unai.blit_mask;
+
+	// X7 Game half-width (CF_BLITMASK): a shaded or textured span is drawn as
+	// [one pixel, if it starts on an odd VRAM column] [pairs: one pixel
+	// worked out, stored in two columns] [one pixel, if one is left]. The
+	// single pixels go through the plain loops below, so the pixels written
+	// are the same as without the mode, edges included, and VRAM stays whole
+	// for the output, for sprites and for games that read it back. Blending
+	// and the mask bit are still worked out per column.
+	uint32_t n_pair = 0, n_tail = 0;
 
 	if (!CF_TEXTMODE)
 	{
@@ -502,11 +566,17 @@ endpolynotextnogou:
 			uint32_t l_gCol = gpu_unai.gCol;
 			uint32_t l_gInc = gpu_unai.gInc;
 
+			if (CF_BLITMASK) {
+				const uint32_t head = (pDst - gpu_unai.vram) & 1;
+				const uint32_t rest = count - head;
+				n_pair = rest >> 1;
+				n_tail = rest & 1;
+				count = head;
+				if (!head) goto pairsnotextgou;
+			}
+againnotextgou:
 			do {
 				uint16_t uDst, uSrc;
-
-				// See note in above loop regarding CF_BLITMASK
-				//if (CF_BLITMASK) { if ((bMsk>>((((uintptr_t)pDst)>>1)&7))&1) goto endpolynotextgou; }
 
 				if (CF_BLEND || CF_MASKCHECK) uDst = *pDst;
 				if (CF_MASKCHECK) { if (uDst&0x8000) goto endpolynotextgou; }
@@ -535,6 +605,49 @@ endpolynotextgou:
 				l_gCol += l_gInc;
 			}
 			while (--count);
+
+			if (CF_BLITMASK)
+			{
+pairsnotextgou:
+				if (n_pair) {
+					const uint32_t l_gInc2 = l_gInc * 2;
+					do {
+						uint16_t uDst = 0, uDst1 = 0, uSrc, uSrc1;
+
+						if (CF_BLEND || CF_MASKCHECK) { uDst = pDst[0]; uDst1 = pDst[1]; }
+						if (CF_MASKCHECK) { if (uDst & uDst1 & 0x8000) goto endpairnotextgou; }
+
+						if (CF_DITHER) {
+							uint32_t uSrc24 = gpuLightingRGB24(l_gCol);
+							uint32_t t24 = uSrc24;
+							if (CF_BLEND) {
+								t24 = gpuBlending24<CF_BLENDMODE>(t24, uDst1);
+								uSrc24 = gpuBlending24<CF_BLENDMODE>(uSrc24, uDst);
+							}
+							uSrc1 = gpuColorQuantization24<CF_DITHER>(t24, pDst + 1);
+							uSrc = gpuColorQuantization24<CF_DITHER>(uSrc24, pDst);
+						} else {
+							uSrc = gpuLightingRGB(l_gCol);
+							uSrc1 = uSrc;
+							if (CF_BLEND) {
+								uSrc1 = gpuBlending<CF_BLENDMODE, skip_uSrc_mask>(uSrc, uDst1);
+								uSrc = gpuBlending<CF_BLENDMODE, skip_uSrc_mask>(uSrc, uDst);
+							}
+						}
+
+						{
+							const uint16_t msb = CF_MASKSET ? 0x8000 : 0;
+							if (!CF_MASKCHECK || !(uDst & 0x8000))  pDst[0] = uSrc | msb;
+							if (!CF_MASKCHECK || !(uDst1 & 0x8000)) pDst[1] = uSrc1 | msb;
+						}
+endpairnotextgou:
+						pDst += 2;
+						l_gCol += l_gInc2;
+					}
+					while (--n_pair);
+				}
+				if (n_tail) { n_tail = 0; count = 1; goto againnotextgou; }
+			}
 		}
 	}
 	else
@@ -552,6 +665,9 @@ endpolynotextgou:
 
 		const uint16_t* TBA_ = gpu_unai.TBA;
 		const uint16_t* CBA_; if (CF_TEXTMODE!=3) CBA_ = gpu_unai.CBA;
+		// 4-bit: texel rows are 1 << rs4 bytes apart (VRAM or a packed copy)
+		const uint8_t* TBA4_; uint32_t rs4;
+		if (CF_TEXTMODE==1) { TBA4_ = gpu_unai.TBA4; rs4 = gpu_unai.tex4_rs; }
 
 		uint8_t r5, g5, b5;
 		uint8_t r8, g8, b8;
@@ -575,9 +691,47 @@ endpolynotextgou:
 			}
 		}
 
+		// Texel prefetch, GPU_UNAI_TEX_PREFETCH pixels ahead. VRAM rows are
+		// 2048 bytes apart, so on a cache of 8 KB ways a texture column's rows
+		// share a handful of sets and a span that walks across rows misses on
+		// almost every texel; the misses overlap when asked for early.
+		// The texel PF pixels ahead is about this pixel's plus a fixed number
+		// of bytes for the whole span; a prefetch only needs to be close
+		// (one texel or row off, or across a texture-window wrap, costs
+		// nothing but that prefetch), and it cannot fault.
+		const int32_t PF = GPU_UNAI_TEX_PREFETCH;
+		int32_t pf_d = 0;
+		if (PF) {
+			const int32_t du = l_u_inc * PF, dv = l_v_inc * PF;
+			pf_d = (dv >> 10) * 2048;
+			if (CF_TEXTMODE==1) pf_d = (dv >> 10) * (int32_t)(1u << rs4) + (du >> 11);
+			if (CF_TEXTMODE==2) pf_d += du >> 10;
+			if (CF_TEXTMODE==3) pf_d += (du >> 10) * 2;
+		}
+#if defined(__mips_dsp) && (__mips_isa_rev >= 2)
+		// 4-bit: prefetch base, so the loop prefetches base + texel offset
+		const uint8_t* TBA4pf_; if (CF_TEXTMODE==1) TBA4pf_ = TBA4_ + pf_d;
+#endif
+
+		if (CF_BLITMASK) {
+			// Pairs only where the texture is stretched (less than a texel
+			// a column, in u and in v). Text and 2D art drawn texel for
+			// pixel, and surfaces far away, keep every column: there a pair
+			// would drop texels.
+			const uint32_t au = l_u_inc < 0 ? -l_u_inc : l_u_inc;
+			const uint32_t av = l_v_inc < 0 ? -l_v_inc : l_v_inc;
+			if (au < (1u << 10) && av < (1u << 10)) {
+				const uint32_t head = (pDst - gpu_unai.vram) & 1;
+				const uint32_t rest = count - head;
+				n_pair = rest >> 1;
+				n_tail = rest & 1;
+				count = head;
+				if (!head) goto pairstext;
+			}
+		}
+againtext:
 		do
 		{
-			if (CF_BLITMASK) { if ((bMsk>>((((uintptr_t)pDst)>>1)&7))&1) goto endpolytext; }
 			if (CF_MASKCHECK || CF_BLEND) { uDst = *pDst; }
 			if (CF_MASKCHECK) if (uDst&0x8000) { goto endpolytext; }
 
@@ -585,17 +739,44 @@ endpolynotextgou:
 			//           (UNAI originally used 16.16)
 			if (CF_TEXTMODE==1) {  //  4bpp (CLUT)
 				uint32_t tu=(l_u>>10);
-				uint32_t tv=(l_v<<1)&(0xff<<11);
-				uint8_t rgb=((uint8_t*)TBA_)[tv+(tu>>1)];
+				uint32_t tv=(l_v>>10)<<rs4;  // l_v stays below 256<<10 (v_msk)
+#if defined(__mips_dsp) && (__mips_isa_rev >= 2)
+				// The DSP ASE's indexed loads take base + index without
+				// an add: lbux for the texel byte, lhx for the CLUT entry.
+				// lhx sign-extends, so the zero test is on the 32-bit value
+				// (zero only if the entry is) and uSrc keeps the low half.
+				const uint32_t off = tv + (tu>>1);
+				uint32_t rgb, c;
+				if (PF) __asm__ ("prefx 6, %0(%1)" : : "r" (off), "r" (TBA4pf_));
+				// what each load reads, so stores can't move across it:
+				// a 4-bit page (packed or VRAM) and a 16-entry CLUT
+				__asm__ ("lbux %0, %1(%2)" : "=r" (rgb)
+				         : "r" (off), "r" (TBA4_),
+				           "m" (*(const uint8_t (*)[256 * 2048])TBA4_));
+				const uint32_t ci = ((rgb>>((tu&1)<<2))&0xf) << 1;
+				__asm__ ("lhx %0, %1(%2)" : "=r" (c)
+				         : "r" (ci), "r" (CBA_),
+				           "m" (*(const uint16_t (*)[16])CBA_));
+				if (!c) goto endpolytext;
+				uSrc = c;
+#else
+				const uint8_t *tp = TBA4_ + tv + (tu>>1);
+				if (PF) __builtin_prefetch(tp + pf_d);
+				uint8_t rgb=*tp;
 				uSrc=CBA_[(rgb>>((tu&1)<<2))&0xf];
 				if (!uSrc) goto endpolytext;
+#endif
 			}
 			if (CF_TEXTMODE==2) {  //  8bpp (CLUT)
-				uSrc = CBA_[(((uint8_t*)TBA_)[(l_u>>10)+((l_v<<1)&(0xff<<11))])];
+				const uint8_t *tp = (const uint8_t*)TBA_ + (l_u>>10) + ((l_v<<1)&(0xff<<11));
+				if (PF) __builtin_prefetch(tp + pf_d);
+				uSrc = CBA_[*tp];
 				if (!uSrc) goto endpolytext;
 			}
 			if (CF_TEXTMODE==3) {  // 16bpp
-				uSrc = TBA_[(l_u>>10)+((l_v)&(0xff<<10))];
+				const uint16_t *tp = TBA_ + (l_u>>10) + ((l_v)&(0xff<<10));
+				if (PF) __builtin_prefetch((const uint8_t*)tp + pf_d);
+				uSrc = *tp;
 				if (!uSrc) goto endpolytext;
 			}
 
@@ -642,6 +823,130 @@ endpolytext:
 			if (CF_LIGHT && CF_GOURAUD) l_gCol += l_gInc;
 		}
 		while (--count);
+
+		if (CF_BLITMASK)
+		{
+pairstext:
+			if (n_pair) {
+				const int32_t l_u_inc2 = l_u_inc * 2, l_v_inc2 = l_v_inc * 2;
+				uint32_t l_gInc2 = 0;
+				if (CF_LIGHT && CF_GOURAUD) l_gInc2 = l_gInc * 2;
+				// A pair is two columns: prefetch as many pairs ahead as the
+				// plain loop does pixels, or the texels arrive too late
+				if (PF) {
+					const int32_t du = l_u_inc2 * PF, dv = l_v_inc2 * PF;
+					pf_d = (dv >> 10) * 2048;
+					if (CF_TEXTMODE==1) pf_d = (dv >> 10) * (int32_t)(1u << rs4) + (du >> 11);
+					if (CF_TEXTMODE==2) pf_d += du >> 10;
+					if (CF_TEXTMODE==3) pf_d += (du >> 10) * 2;
+#if defined(__mips_dsp) && (__mips_isa_rev >= 2)
+					if (CF_TEXTMODE==1) TBA4pf_ = TBA4_ + pf_d;
+#endif
+				}
+				do
+				{
+					uint16_t uDst1 = 0, uSrc1;
+					if (CF_MASKCHECK || CF_BLEND) { uDst = pDst[0]; uDst1 = pDst[1]; }
+					if (CF_MASKCHECK) { if (uDst & uDst1 & 0x8000) goto endpairtext; }
+
+					// (the texel fetch is the plain loop's)
+
+					//senquack - adapted to work with new 22.10 fixed point routines:
+					//           (UNAI originally used 16.16)
+					if (CF_TEXTMODE==1) {  //  4bpp (CLUT)
+						uint32_t tu=(l_u>>10);
+						uint32_t tv=(l_v>>10)<<rs4;  // l_v stays below 256<<10 (v_msk)
+#if defined(__mips_dsp) && (__mips_isa_rev >= 2)
+						// The DSP ASE's indexed loads take base + index without
+						// an add: lbux for the texel byte, lhx for the CLUT entry.
+						// lhx sign-extends, so the zero test is on the 32-bit value
+						// (zero only if the entry is) and uSrc keeps the low half.
+						const uint32_t off = tv + (tu>>1);
+						uint32_t rgb, c;
+						if (PF) __asm__ ("prefx 6, %0(%1)" : : "r" (off), "r" (TBA4pf_));
+						// what each load reads, so stores can't move across it:
+						// a 4-bit page (packed or VRAM) and a 16-entry CLUT
+						__asm__ ("lbux %0, %1(%2)" : "=r" (rgb)
+						         : "r" (off), "r" (TBA4_),
+						           "m" (*(const uint8_t (*)[256 * 2048])TBA4_));
+						const uint32_t ci = ((rgb>>((tu&1)<<2))&0xf) << 1;
+						__asm__ ("lhx %0, %1(%2)" : "=r" (c)
+						         : "r" (ci), "r" (CBA_),
+						           "m" (*(const uint16_t (*)[16])CBA_));
+						if (!c) goto endpairtext;
+						uSrc = c;
+#else
+						const uint8_t *tp = TBA4_ + tv + (tu>>1);
+						if (PF) __builtin_prefetch(tp + pf_d);
+						uint8_t rgb=*tp;
+						uSrc=CBA_[(rgb>>((tu&1)<<2))&0xf];
+						if (!uSrc) goto endpairtext;
+#endif
+					}
+					if (CF_TEXTMODE==2) {  //  8bpp (CLUT)
+						const uint8_t *tp = (const uint8_t*)TBA_ + (l_u>>10) + ((l_v<<1)&(0xff<<11));
+						if (PF) __builtin_prefetch(tp + pf_d);
+						uSrc = CBA_[*tp];
+						if (!uSrc) goto endpairtext;
+					}
+					if (CF_TEXTMODE==3) {  // 16bpp
+						const uint16_t *tp = TBA_ + (l_u>>10) + ((l_v)&(0xff<<10));
+						if (PF) __builtin_prefetch((const uint8_t*)tp + pf_d);
+						uSrc = *tp;
+						if (!uSrc) goto endpairtext;
+					}
+
+					// Save source MSB, as blending or lighting will not (Silent Hill)
+					if (CF_BLEND || CF_LIGHT) srcMSB = uSrc & 0x8000;
+
+					if (CF_DITHER && CF_LIGHT) {
+						uint32_t uSrc24, t24;
+						if ( CF_GOURAUD)
+							uSrc24 = gpuLightingTXT24Gouraud(uSrc, l_gCol);
+						if (!CF_GOURAUD)
+							uSrc24 = gpuLightingTXT24(uSrc, r8, g8, b8);
+
+						t24 = uSrc24;
+						if (CF_BLEND && srcMSB) {
+							t24 = gpuBlending24<CF_BLENDMODE>(t24, uDst1);
+							uSrc24 = gpuBlending24<CF_BLENDMODE>(uSrc24, uDst);
+						}
+
+						uSrc1 = gpuColorQuantization24<CF_DITHER>(t24, pDst + 1);
+						uSrc = gpuColorQuantization24<CF_DITHER>(uSrc24, pDst);
+					} else
+					{
+						if (CF_LIGHT) {
+							if ( CF_GOURAUD)
+								uSrc = gpuLightingTXTGouraud(uSrc, l_gCol);
+							if (!CF_GOURAUD)
+								uSrc = gpuLightingTXT(uSrc, r5, g5, b5);
+						}
+
+						uSrc1 = uSrc;
+						if (CF_BLEND && srcMSB) {
+							uSrc1 = gpuBlending<CF_BLENDMODE, skip_uSrc_mask>(uSrc, uDst1);
+							uSrc = gpuBlending<CF_BLENDMODE, skip_uSrc_mask>(uSrc, uDst);
+						}
+					}
+
+					{
+						uint16_t msb = 0;
+						if (CF_MASKSET)                msb = 0x8000;
+						else if (CF_BLEND || CF_LIGHT) msb = srcMSB;
+						if (!CF_MASKCHECK || !(uDst & 0x8000))  pDst[0] = uSrc | msb;
+						if (!CF_MASKCHECK || !(uDst1 & 0x8000)) pDst[1] = uSrc1 | msb;
+					}
+endpairtext:
+					pDst += 2;
+					l_u = (l_u + l_u_inc2) & l_u_msk;
+					l_v = (l_v + l_v_inc2) & l_v_msk;
+					if (CF_LIGHT && CF_GOURAUD) l_gCol += l_gInc2;
+				}
+				while (--n_pair);
+			}
+			if (n_tail) { n_tail = 0; count = 1; goto againtext; }
+		}
 	}
 }
 

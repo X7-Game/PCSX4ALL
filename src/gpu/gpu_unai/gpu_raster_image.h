@@ -151,7 +151,29 @@ void gpuMoveImage(PtrUnion packet)
 	}
 }
 
-void gpuClearImage(PtrUnion packet)
+// Fill 'n' 32-bit words. With GPU_UNAI_FILL_PREPARE_FOR_STORE (MIPS cores
+// that implement PREF hint 30), every whole 32-byte cache line is allocated
+// without being read from memory first: a store miss otherwise reads the
+// line that is about to be overwritten entirely. Each such line is written
+// in full right after, so the zeroed line the hint leaves is never seen.
+GPU_INLINE uint32_t* gpuFillWords(uint32_t *p, uint32_t n, uint32_t v)
+{
+#ifdef GPU_UNAI_FILL_PREPARE_FOR_STORE
+	while (n && ((uintptr_t)p & 31)) { *p++ = v; n--; }
+	while (n >= 8) {
+		__asm__ __volatile__ ("pref 30, 0(%0)" : : "r" (p) : "memory");
+		p[0] = v; p[1] = v; p[2] = v; p[3] = v;
+		p[4] = v; p[5] = v; p[6] = v; p[7] = v;
+		p += 8; n -= 8;
+	}
+#endif
+	while (n) { *p++ = v; n--; }
+	return p;
+}
+
+// half_lines (X7 Game, gpulib's half480 mode): fill only the even VRAM
+//  lines, the ones the rasterizers draw and the display shows.
+void gpuClearImage(PtrUnion packet, bool half_lines = false)
 {
 	int32_t   x0, y0, w0, h0;
 	x0 = packet.S2[2];
@@ -173,12 +195,21 @@ void gpuClearImage(PtrUnion packet)
 	#ifdef ENABLE_GPU_LOG_SUPPORT
 		fprintf(stdout,"gpuClearImage(x0=%d,y0=%d,w0=%d,h0=%d)\n",x0,y0,w0,h0);
 	#endif
-	
+
+	// extra stride after each line: skip the odd line in half_lines mode
+	int skip = 0;
+	if (half_lines) {
+		if (y0 & 1) { y0++; h0--; }
+		h0 = (h0 + 1) >> 1;
+		if (h0 <= 0) return;
+		skip = FRAME_WIDTH;
+	}
+
 	if (x0&1)
 	{
 		uint16_t* pixel = (uint16_t*)gpu_unai.vram + FRAME_OFFSET(x0, y0);
 		uint16_t rgb = GPU_RGB16(packet.U4[0]);
-		y0 = FRAME_WIDTH - w0;
+		y0 = FRAME_WIDTH - w0 + skip;
 		do {
 			x0=w0;
 			do { *pixel++ = rgb; } while (--x0);
@@ -192,22 +223,20 @@ void gpuClearImage(PtrUnion packet)
 		rgb |= (rgb<<16);
 		if (w0&1)
 		{
-			y0 = (FRAME_WIDTH - w0 +1)>>1;
+			y0 = ((FRAME_WIDTH - w0 +1)>>1) + (skip>>1);
 			w0>>=1;
 			do {
-				x0=w0;
-				do { *pixel++ = rgb; } while (--x0);
+				pixel = gpuFillWords(pixel, w0, rgb);
 				*((uint16_t*)pixel) = (uint16_t)rgb;
 				pixel += y0;
 			} while (--h0);
 		}
 		else
 		{
-			y0 = (FRAME_WIDTH - w0)>>1;
+			y0 = ((FRAME_WIDTH - w0)>>1) + (skip>>1);
 			w0>>=1;
 			do {
-				x0=w0;
-				do { *pixel++ = rgb; } while (--x0);
+				pixel = gpuFillWords(pixel, w0, rgb);
 				pixel += y0;
 			} while (--h0);
 		}
