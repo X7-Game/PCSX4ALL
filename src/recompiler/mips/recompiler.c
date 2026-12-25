@@ -1630,10 +1630,6 @@ __asm__ __volatile__ (
 
 // Call psxBranchTest() and go back to top of loop
 "call_psxBranchTest%=:                        \n"
-"la    $t8, %[x7_reset_pending]              \n"
-"lw    $t9, 0($t8)                           \n"
-"bnez  $t9, exit%=                           \n"
-"nop                                          \n"
 "jal   %[psxBranchTest]                       \n"
 "nop                                          \n" // <BD>
 "lw    $v0, %[psxRegs_pc_off]($fp)            \n" // After psxBranchTest() returns, load psxRegs.pc
