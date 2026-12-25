@@ -862,12 +862,22 @@ static void enter_menu(void)
 	write_status_files();
 }
 
+/* This runs from EmuUpdate(), inside the recompiler: only ask for the
+ * reset here. Clearing recRAM now would pull the block being executed
+ * out from under the CPU. Force the next branch test and leave. */
 static void cmd_reset(void)
 {
-	//Sync and close any memcard files opened for writing, as enter_menu() does
+	x7_reset_pending = 1;
+	psxRegs.io_cycle_counter = 0;
+}
+
+/* The safe point: Execute() has unwound its dispatch loop, so no
+ * recompiled block is on the stack. A card is synced first, a queued save
+ * is drained, a queued load was already dropped, then psxReset() clears
+ * the dynarec block cache through psxCpu->Reset(). */
+static void x7_reset_perform(void)
+{
 	sioSyncMcds();
-	// a queued save must still land; a queued load must not start the
-	// new game from an old state
 	x7_cmd_drain_saves();
 	psxReset();
 }
@@ -1705,7 +1715,13 @@ int main (int argc, char **argv)
 
 	if ((cdrfilename[0] != '\0') || (filename[0] != '\0') || (Config.HLE == 0)) {
 		x7_bench_start();
-		psxCpu->Execute();
+		for (;;) {
+			psxCpu->Execute();
+			if (!x7_reset_pending)
+				break;
+			x7_reset_pending = 0;
+			x7_reset_perform();
+		}
 	}
 
 	return 0;

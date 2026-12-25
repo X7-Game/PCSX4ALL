@@ -36,6 +36,14 @@
 #include "r3000a.h"
 #include "gte.h"
 
+/* X7 Game: the frontend Reset command is polled from EmuUpdate(), inside
+ * the recompiler. psxReset() there would clear recRAM (the recompiled
+ * blocks and their return addresses) while a block is on the stack. The
+ * command only sets this flag and forces a branch test; each dispatch loop
+ * checks it there and returns from Execute(), and main() does the reset
+ * with no recompiled code on the stack before calling Execute() again. */
+unsigned int x7_reset_pending = 0;
+
 /* For direct HW I/O */
 #include "mdec.h"
 #include "cdrom.h"
@@ -796,6 +804,10 @@ __asm__ __volatile__ (
 
 // Call psxBranchTest() and go back to top of loop
 "call_psxBranchTest%=:                        \n"
+"la    $t8, %[x7_reset_pending]              \n"
+"lw    $t9, 0($t8)                           \n"
+"bnez  $t9, exit%=                           \n"
+"nop                                          \n"
 "jal   %[psxBranchTest]                       \n"
 "sw    $v0, %[psxRegs_pc_off]($fp)            \n" // <BD> Use BD slot to store new psxRegs.pc val,
                                                   //  as psxBranchTest() might issue an exception.
@@ -835,6 +847,7 @@ __asm__ __volatile__ (
   [psxRegs_io_cycle_ctr_off]   "i" (off(io_cycle_counter)),
   [recRecompile]               "i" (&recRecompile),
   [psxBranchTest]              "i" (&psxBranchTest),
+  [x7_reset_pending]          "i" (&x7_reset_pending),
   [psxRecLUT]                  "i" (psxRecLUT)
 : // Clobber - No need to list anything but 'saved' regs
   "s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7", "fp", "ra", "memory"
@@ -972,6 +985,10 @@ __asm__ __volatile__ (
 
 // Call psxBranchTest() and go back to top of loop
 "call_psxBranchTest%=:                        \n"
+"la    $t8, %[x7_reset_pending]              \n"
+"lw    $t9, 0($t8)                           \n"
+"bnez  $t9, exit%=                           \n"
+"nop                                          \n"
 "jal   %[psxBranchTest]                       \n"
 "sw    $v0, %[psxRegs_pc_off]($fp)            \n" // <BD> Use BD slot to store new psxRegs.pc val,
                                                   //  as psxBranchTest() might issue an exception.
@@ -1011,6 +1028,7 @@ __asm__ __volatile__ (
   [psxRegs_io_cycle_ctr_off]   "i" (off(io_cycle_counter)),
   [recRecompile]               "i" (&recRecompile),
   [psxBranchTest]              "i" (&psxBranchTest),
+  [x7_reset_pending]          "i" (&x7_reset_pending),
   [REC_RAM_VADDR_UPPER]        "i" (REC_RAM_VADDR >> 16)
 : // Clobber - No need to list anything but 'saved' regs
   "s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7", "fp", "ra", "memory"
@@ -1144,6 +1162,10 @@ __asm__ __volatile__ (
 
 // Call psxBranchTest() and go back to top of loop
 "call_psxBranchTest%=:                        \n"
+"la    $t8, %[x7_reset_pending]              \n"
+"lw    $t9, 0($t8)                           \n"
+"bnez  $t9, exit%=                           \n"
+"nop                                          \n"
 "jal   %[psxBranchTest]                       \n"
 "sw    $v0, %[psxRegs_pc_off]($fp)            \n" // <BD> Store new psxRegs.pc val before calling C
 "branchtest_fastpath_retaddr%=:               \n" // Next 3 instructions shared with 'fastpath' code..
@@ -1189,6 +1211,10 @@ __asm__ __volatile__ (
 // Call psxBranchTest(). We don't have a new PC in $v0 to store, so call it
 //  directly, and have it return to code shared with main 'call_psxBranchTest'.
 "call_psxBranchTest_fastpath%=:               \n"
+"la    $t8, %[x7_reset_pending]              \n"
+"lw    $t9, 0($t8)                           \n"
+"bnez  $t9, exit%=                           \n"
+"nop                                          \n"
 "j     %[psxBranchTest]                       \n"
 "lw    $ra, f_off_branchtest_fastpath_ra($sp) \n" // <BD>
 
@@ -1230,6 +1256,7 @@ __asm__ __volatile__ (
   [psxRegs_io_cycle_ctr_off]   "i" (off(io_cycle_counter)),
   [recRecompile]               "i" (&recRecompile),
   [psxBranchTest]              "i" (&psxBranchTest),
+  [x7_reset_pending]          "i" (&x7_reset_pending),
   [psxRecLUT]                  "i" (psxRecLUT)
 : // Clobber - No need to list anything but 'saved' regs
   "s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7", "fp", "ra", "memory"
@@ -1366,6 +1393,10 @@ __asm__ __volatile__ (
 
 // Call psxBranchTest() and go back to top of loop
 "call_psxBranchTest%=:                        \n"
+"la    $t8, %[x7_reset_pending]              \n"
+"lw    $t9, 0($t8)                           \n"
+"bnez  $t9, exit%=                           \n"
+"nop                                          \n"
 "jal   %[psxBranchTest]                       \n"
 "sw    $v0, %[psxRegs_pc_off]($fp)            \n" // <BD> Store new psxRegs.pc val before calling C
 "branchtest_fastpath_retaddr%=:               \n" // Next 3 instructions shared with 'fastpath' code..
@@ -1411,6 +1442,10 @@ __asm__ __volatile__ (
 // Call psxBranchTest(). We don't have a new PC in $v0 to store, so call it
 //  directly, and have it return to code shared with main 'call_psxBranchTest'.
 "call_psxBranchTest_fastpath%=:               \n"
+"la    $t8, %[x7_reset_pending]              \n"
+"lw    $t9, 0($t8)                           \n"
+"bnez  $t9, exit%=                           \n"
+"nop                                          \n"
 "j     %[psxBranchTest]                       \n"
 "lw    $ra, f_off_branchtest_fastpath_ra($sp) \n" // <BD>
 
@@ -1452,6 +1487,7 @@ __asm__ __volatile__ (
   [psxRegs_io_cycle_ctr_off]   "i" (off(io_cycle_counter)),
   [recRecompile]               "i" (&recRecompile),
   [psxBranchTest]              "i" (&psxBranchTest),
+  [x7_reset_pending]          "i" (&x7_reset_pending),
   [REC_RAM_VADDR_UPPER]        "i" (REC_RAM_VADDR >> 16)
 : // Clobber - No need to list anything but 'saved' regs
   "s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7", "fp", "ra", "memory"
@@ -1594,6 +1630,10 @@ __asm__ __volatile__ (
 
 // Call psxBranchTest() and go back to top of loop
 "call_psxBranchTest%=:                        \n"
+"la    $t8, %[x7_reset_pending]              \n"
+"lw    $t9, 0($t8)                           \n"
+"bnez  $t9, exit%=                           \n"
+"nop                                          \n"
 "jal   %[psxBranchTest]                       \n"
 "nop                                          \n" // <BD>
 "lw    $v0, %[psxRegs_pc_off]($fp)            \n" // After psxBranchTest() returns, load psxRegs.pc
@@ -1626,7 +1666,8 @@ __asm__ __volatile__ (
   [psxRegs_io_cycle_ctr_off]   "i" (off(io_cycle_counter)),
   [psxRecLUT]                  "i" (psxRecLUT),
   [recRecompile]               "i" (&recRecompile),
-  [psxBranchTest]              "i" (&psxBranchTest)
+  [psxBranchTest]              "i" (&psxBranchTest),
+  [x7_reset_pending]          "i" (&x7_reset_pending)
 : // Clobber - No need to list anything but 'saved' regs
   "s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7", "fp", "ra", "memory"
 );

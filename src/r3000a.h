@@ -44,6 +44,9 @@ typedef struct {
 } R3000Acpu;
 
 extern R3000Acpu *psxCpu;
+/* X7 Game: set by the command handler when Reset is picked, cleared by
+ * main() once it has performed the reset outside the CPU loop. */
+extern unsigned int x7_reset_pending;
 extern R3000Acpu psxInt;
 #ifdef PSXREC
 extern R3000Acpu psxRec;
