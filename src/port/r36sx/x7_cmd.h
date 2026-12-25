@@ -82,6 +82,10 @@ void x7_cmd_poll_states(const struct x7_cmd_state_ops *ops);
  * card write is not silently lost on the way out. */
 void x7_cmd_drain_states(void);
 
+/* Called by main once the game is up: releases state requests queued
+ * during the BIOS boot, when a LoadState() would hang it. */
+void x7_cmd_game_started(void);
+
 /* Runs queued saves now and throws away queued loads: when a game is
  * reset in place a save the player asked for must still land, but an old
  * state must not be loaded into the new game. The card is synced first.

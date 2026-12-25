@@ -308,6 +308,11 @@ static int state_qn;
  * the quit path runs the queue through them, and it has none of its own
  * (quit_now() sits above the port's state_ops in port.c) */
 static const struct x7_cmd_state_ops *drain_ops;
+/* State commands arrive as soon as the command FIFO opens, which is during
+ * the BIOS boot. A LoadState() there leaves psxExecuteBios() waiting for
+ * the shell PC forever, main() never writes x7-emu.info, and the game
+ * never describes itself. Hold them until main has started the game. */
+static int game_started;
 
 static void state_drop_first(void)
 {
@@ -324,8 +329,10 @@ void x7_cmd_queue_state(int slot, int load,
 		return;
 	drain_ops = ops;
 
-	/* nothing in the way: do it now, as before */
-	if (state_qn == 0 && !(ops->busy && ops->busy(ops->arg))) {
+	/* nothing in the way: do it now, once the game is up. Before that
+	 * a load inside a BIOS softCall hangs the boot. */
+	if (game_started && state_qn == 0 &&
+	    !(ops->busy && ops->busy(ops->arg))) {
 		ops->run(slot, load, ops->arg);
 		return;
 	}
@@ -374,6 +381,14 @@ void x7_cmd_drain_states(void)
 	while (state_qn &&
 	       !(drain_ops->busy && drain_ops->busy(drain_ops->arg)))
 		x7_cmd_poll_states(drain_ops);
+}
+
+/* main() calls this once its start is complete: the CPU is running, the
+ * status files are out, and a queued state request is now safe to run. */
+void x7_cmd_game_started(void)
+{
+	game_started = 1;
+	x7_cmd_drain_states();
 }
 
 /* Runs queued saves now. -1 when a required save did not land (a load

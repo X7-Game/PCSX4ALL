@@ -1814,6 +1814,9 @@ int main (int argc, char **argv)
 	 * started from the frontend) */
 	if (!x7_bench_on)
 		write_status_files();
+	/* the game is up: now (and only now) a state command queued during
+	 * the BIOS boot can run without hanging it */
+	x7_cmd_game_started();
 
 	/* If we are using per-disk memory cards, load them now */
 	if ((Config.McdSlot1 == 0) || (Config.McdSlot2 == 0)) {
