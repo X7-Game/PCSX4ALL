@@ -270,19 +270,29 @@ static size_t strlen_internal(char* p)
 	return size_of_array;
 }
 
-INLINE void softCall(uint32_t pc) {
+/* The game's handlers the BIOS is waiting for, the innermost last. The wait is
+ * a loop in here, so a state saved meanwhile must say what comes after it: a
+ * place in interrupt_rest(), or the address softCall2()'s caller goes back to. */
+#define CALLS_MAX	8
+#define PLACES		12
+static uint32_t calls[CALLS_MAX], calls_n;
+
+static void call_handler(uint32_t pc, uint32_t after) {
+	uint32_t n = calls_n;
+
+	if (n < CALLS_MAX) calls[n] = after;
+	calls_n = n + 1;
 	pc0 = pc;
 	ra = 0x80001000;
 
 	while (pc0 != 0x80001000) psxCpu->ExecuteBlock(0x80001000);
+	calls_n = n;
 }
 
 INLINE void softCall2(uint32_t pc) {
 	uint32_t sra = ra;
-	pc0 = pc;
-	ra = 0x80001000;
 
-	while (pc0 != 0x80001000) psxCpu->ExecuteBlock(0x80001000);
+	call_handler(pc, sra);
 	ra = sra;
 }
 
@@ -3078,6 +3088,7 @@ void psxBiosInit(void) {
 	heap_size = 0;
 	CardState = -1;
 	CurThread = 0;
+	calls_n = 0;
 	memset(FDesc, 0, sizeof(FDesc));
 	card_active_chan = 0;
 
@@ -3205,28 +3216,92 @@ void biosInterrupt(void) {
 			}
 		}
 
-	if (psxHu32(0x1070) & 0x1) { // Vsync
-		if (RcEV[3][1].status == EvStACTIVE) {
-			softCall(RcEV[3][1].fhandler);
+}
+
+/* The handlers of an interrupt from this place on: 0 VBlank's, 1 to 3 the root
+ * counters', 4 to 11 the chains'. back: the one at this place has returned.
+ * Then into the game's hook (true), or false: the interrupt is over. */
+static int interrupt_rest(int place, int back) {
+	int i;
+
+	for (; place < PLACES; place++, back = 0) {
+		if (place == 0) { // Vsync
+			if (!back && (psxHu32(0x1070) & 0x1) && RcEV[3][1].status == EvStACTIVE)
+				call_handler(RcEV[3][1].fhandler, place);
+		} else if (place < 4) { // Rcnt 0,1,2
+			i = place - 1;
+			if (!back) {
+				if (!(psxHu32(0x1070) & (1 << (i+4)))) continue;
+				if (RcEV[i][1].status == EvStACTIVE)
+					call_handler(RcEV[i][1].fhandler, place);
+			}
+			psxHwWrite32(0x1f801070, ~(1 << (i+4)));
+			ResetIoCycle();
+		} else if (!back && SysIntRP[place - 4]) {
+			uint32_t *queue = (uint32_t*)PSXM(SysIntRP[place - 4]);
+
+			s0 = queue[2];
+			call_handler(queue[1], place);
 		}
 	}
 
-	if (psxHu32(0x1070) & 0x70) { // Rcnt 0,1,2
-		for (i=0; i<3; i++) {
-			if (psxHu32(0x1070) & (1 << (i+4))) {
-				if (RcEV[i][1].status == EvStACTIVE) {
-					softCall(RcEV[i][1].fhandler);
-				}
-				psxHwWrite32(0x1f801070, ~(1 << (i+4)));
-				ResetIoCycle();
-			}
-		}
+	if (jmp_int != NULL) {
+
+		psxHwWrite32(0x1f801070, 0xffffffff);
+		ResetIoCycle();
+
+		ra = jmp_int[0];
+		sp = jmp_int[1];
+		fp = jmp_int[2];
+		for (i=0; i<8; i++) // s0-s7
+			 psxRegs.GPR.r[16+i] = jmp_int[3+i];
+		gp = jmp_int[11];
+
+		v0 = 1;
+		pc0 = ra;
+		return 1;
 	}
+	psxHwWrite16(0x1f801070, 0);
+	ResetIoCycle();
+	return 0;
+}
+
+static void exception_return(void) {
+	pc0 = psxRegs.CP0.n.EPC;
+	if (psxRegs.CP0.n.Cause & 0x80000000) pc0+=4;
+
+	psxRegs.CP0.n.Status = (psxRegs.CP0.n.Status & 0xfffffff0) |
+						  ((psxRegs.CP0.n.Status & 0x3c) >> 2);
+	ResetIoCycle();
+}
+
+/* A handler has returned in a state that was saved in it: go on with what comes
+ * after it. States from before this don't say where they were: they run the
+ * chains, whose handlers look for themselves which interrupt is there. */
+void psxBiosHandlerBack(void) {
+	uint32_t after = 4;
+	int back = 0;
+
+	if (calls_n > 0 && calls_n <= CALLS_MAX) {
+		after = calls[--calls_n];
+		back = 1;
+	} else
+		calls_n = 0;
+	if (after >= PLACES) {
+		v0 = 1;
+		pc0 = ra = after;
+	} else if (!interrupt_rest(after, back))
+		exception_return();
+}
+
+/* Is a handler running that will return? With interrupts on it is one that went
+ * on with the game itself and never does. */
+int psxBiosInHandler(void) {
+	return calls_n > 0 && (!(psxRegs.CP0.n.Status & 1) ||
+			       (calls_n <= CALLS_MAX && calls[calls_n - 1] >= PLACES));
 }
 
 void psxBiosException(void) {
-	int i;
-
 	switch (psxRegs.CP0.n.Cause & 0x3c) {
 		case 0x00: // Interrupt
 			interrupt_r26=psxRegs.CP0.n.EPC;
@@ -3235,34 +3310,7 @@ void psxBiosException(void) {
 			sp = psxMu32(0x6c80); // create new stack for interrupt handlers
 
 			biosInterrupt();
-
-			for (i=0; i<8; i++) {
-				if (SysIntRP[i]) {
-					uint32_t *queue = (uint32_t*)PSXM(SysIntRP[i]);
-
-					s0 = queue[2];
-					softCall(queue[1]);
-				}
-			}
-
-			if (jmp_int != NULL) {
-
-				psxHwWrite32(0x1f801070, 0xffffffff);
-				ResetIoCycle();
-
-				ra = jmp_int[0];
-				sp = jmp_int[1];
-				fp = jmp_int[2];
-				for (i=0; i<8; i++) // s0-s7
-					 psxRegs.GPR.r[16+i] = jmp_int[3+i];
-				gp = jmp_int[11];
-
-				v0 = 1;
-				pc0 = ra;
-				return;
-			}
-			psxHwWrite16(0x1f801070, 0);
-			ResetIoCycle();
+			if (interrupt_rest(0, 0)) return;
 			break;
 
 		case 0x20: // Syscall
@@ -3294,12 +3342,7 @@ void psxBiosException(void) {
 			break;
 	}
 
-	pc0 = psxRegs.CP0.n.EPC;
-	if (psxRegs.CP0.n.Cause & 0x80000000) pc0+=4;
-
-	psxRegs.CP0.n.Status = (psxRegs.CP0.n.Status & 0xfffffff0) |
-						  ((psxRegs.CP0.n.Status & 0x3c) >> 2);
-	ResetIoCycle();
+	exception_return();
 }
 
 #define bfreeze(ptr, size) { \
@@ -3340,4 +3383,9 @@ void psxBiosFreeze(int Mode) {
 	bfreezel(&CurThread);
 	bfreezes(FDesc);
 	bfreezel(&card_active_chan);
+	/* zeros in states from before X7 Game 0.5 */
+	bfreezel(&calls_n);
+	bfreezes(calls);
+	if (Mode == 0) /* a handler returns to here: psxBiosHandlerBack() */
+		psxMu32ref(0x1000) = SWAPu32((0x3b << 26) | 6);
 }

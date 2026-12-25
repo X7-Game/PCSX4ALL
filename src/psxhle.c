@@ -91,5 +91,5 @@ static void hleExecRet(void) {
 void (*psxHLEt[8])(void) = {
 	hleDummy, hleA0, hleB0, hleC0,
 	hleBootstrap, hleExecRet,
-	hleDummy, hleDummy
+	psxBiosHandlerBack, hleDummy
 };

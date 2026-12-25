@@ -37,6 +37,8 @@ void psxBiosInit(void);
 void psxBiosShutdown(void);
 void psxBiosException(void);
 void psxBiosFreeze(int Mode);
+void psxBiosHandlerBack(void);
+int psxBiosInHandler(void);
 
 extern void (*biosA0[256])(void);
 extern void (*biosB0[256])(void);

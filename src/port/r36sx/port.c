@@ -106,9 +106,13 @@ static uint_fast8_t pcsx4all_initted = false;
 static uint_fast8_t emu_running = false;
 static uint_fast8_t hle_forced = false;  /* HLE only because no BIOS was found */
 /* The player's own choice while a state goes on with the other BIOS, see
- * load_with_its_bios(); -1: the one in use is the player's */
+ * load_outside(); -1: the one in use is the player's */
 static int hle_own = -1;
-static int bios_slot = -1;		/* the state waiting for that */
+/* The state that waits until the CPU loop is left, see load_outside() */
+static int wait_slot = -1;
+static uint_fast8_t wait_bios;		/* it needs the other BIOS */
+static uint_fast8_t wait_over;		/* state_load() loads it now */
+static int wait_frames;
 void config_load();
 void config_save();
 void update_window_size(int w, int h, uint_fast8_t ntsc_fix);
@@ -627,7 +631,7 @@ static int state_name(char *out, size_t size, int slot)
 	return 0;
 }
 
-// Returns 0: success, 1: load_with_its_bios() will do it, -1: failure
+// Returns 0: success, 1: load_outside() will do it, -1: failure
 int state_load(int slot)
 {
 	char savename[512];
@@ -636,12 +640,17 @@ int state_load(int slot)
 	if (state_name(savename, sizeof(savename), slot) != 0)
 		return -1;
 	if (FileExists(savename)) {
-		/* saved with the other kind of BIOS: that needs another CPU
-		 * loop, so leave this one first */
-		if (bios_slot < 0 &&
+		/* Saved with the other kind of BIOS: that needs another CPU
+		 * loop, so leave this one first. Leave it too while the built-in
+		 * BIOS waits for a handler of the game: the state would go on
+		 * inside that wait. A second load takes the place of one that
+		 * still waits. */
+		if (!wait_over &&
 		    CheckState(savename, &hle, false, NULL) == CHECKSTATE_SUCCESS &&
-		    !hle != !Config.HLE) {
-			bios_slot = slot;
+		    (!hle != !Config.HLE || wait_slot >= 0 || psxBiosInHandler())) {
+			wait_bios = !hle != !Config.HLE;
+			wait_slot = slot;
+			wait_frames = 0;
 			x7_reset_pending = 1;
 			psxRegs.io_cycle_counter = 0;
 			return 1;
@@ -912,6 +921,7 @@ static void cmd_reset(void)
 	/* one reset at a time: a second RESET during one is ignored */
 	if (x7_reset_busy)
 		return;
+	wait_slot = -1;		/* nor a load that still waits */
 	x7_reset_pending = 1;
 	psxRegs.io_cycle_counter = 0;
 }
@@ -983,27 +993,57 @@ static void cheats_restore(void)
 		x7_cmd_write_last(last);
 }
 
-/* The state in bios_slot was saved with the built-in BIOS, and a real one is in
- * use now, or the other way round. The BIOS keeps its handlers and tables in
- * the game's memory, so the game goes on with the one it was saved with: a real
- * one is in the state itself, the built-in one needs no file. The next Reset or
- * start takes the player's choice again. */
-static void load_with_its_bios(void)
+static int load_waiting(void)
+{
+	int slot = wait_slot, ret;
+
+	wait_slot = -1;
+	wait_over = 1;
+	ret = run_state(slot, 1, NULL);
+	wait_over = 0;
+	return ret;
+}
+
+/* Loads the state in wait_slot. With wait_bios it was saved with the built-in
+ * BIOS, and a real one is in use now, or the other way round. The BIOS keeps its
+ * handlers and tables in the game's memory, so the game goes on with the one it
+ * was saved with: a real one is in the state itself, the built-in one needs no
+ * file. The next Reset or start takes the player's choice again. */
+static void load_outside(void)
 {
 	x7_reset_pending = 0;
-	if (hle_own < 0)
-		hle_own = Config.HLE;
-	Config.HLE = !Config.HLE;
-	if (Config.HLE == hle_own)
-		hle_own = -1;
-	printf("Saved with the %s BIOS: going on with that one.\n",
-	       Config.HLE ? "built-in" : "real");
-	psxBiosInit();
-	if (run_state(bios_slot, 1, NULL) == 0)
+	if (wait_bios) {
+		if (hle_own < 0)
+			hle_own = Config.HLE;
+		Config.HLE = !Config.HLE;
+		if (Config.HLE == hle_own)
+			hle_own = -1;
+		printf("Saved with the %s BIOS: going on with that one.\n",
+		       Config.HLE ? "built-in" : "real");
+		psxBiosInit();
+	}
+	if (load_waiting() == 0)
 		psxRcntLoadedOutside();
 	else
 		cmd_reset();	/* a broken file: start the game anew */
-	bios_slot = -1;
+}
+
+/* Every frame: the handler a load waits for went on with the game, so load in
+ * it. The other BIOS can't be taken in there: that load fails. */
+static void poll_waiting_load(void)
+{
+	char result[32];
+
+	if (wait_slot < 0 || ++wait_frames <= 60)
+		return;
+	x7_reset_pending = 0;
+	if (!wait_bios) {
+		load_waiting();
+		return;
+	}
+	snprintf(result, sizeof(result), "load %d fail", wait_slot);
+	wait_slot = -1;
+	x7_cmd_write_last(result);
 }
 
 /* The safe point: Execute() has unwound its loop, so no interpreter or
@@ -1018,8 +1058,8 @@ static void x7_reset_perform(void)
 	const char *iso = GetIsoFile();	/* main()'s cdrfilename is local */
 	int analog = Config.AnalogMode;
 
-	if (bios_slot >= 0) {
-		load_with_its_bios();
+	if (wait_slot >= 0) {
+		load_outside();
 		return;
 	}
 	x7_reset_busy = 1;
@@ -1164,6 +1204,7 @@ void pad_update()
 	// Frontend commands: may run the menu, save or load a state (a load
 	// makes the frame loop return right after this)
 	x7_cmd_poll(&cmd_ops);
+	poll_waiting_load();
 
 	/* a benchmark: the scripted buttons only (X7_BENCH_INPUT), no menu.
 	 * The commands above are read first, as in a game (X7's osd test
