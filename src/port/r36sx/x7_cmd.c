@@ -311,7 +311,8 @@ static const struct x7_cmd_state_ops *drain_ops;
 /* State commands arrive as soon as the command FIFO opens, which is during
  * the BIOS boot. A LoadState() there leaves psxExecuteBios() waiting for
  * the shell PC forever, main() never writes x7-emu.info, and the game
- * never describes itself. Hold them until main has started the game. */
+ * never describes itself. Hold them until main has started the game, and
+ * again while a Reset runs the BIOS (x7_cmd_hold_states()). */
 static int game_started;
 
 static void state_drop_first(void)
@@ -349,7 +350,8 @@ void x7_cmd_poll_states(const struct x7_cmd_state_ops *ops)
 {
 	struct state_req *r;
 
-	if (state_qn == 0 || !ops || !ops->run)
+	/* held: this runs from pad_update(), which the BIOS calls too */
+	if (!game_started || state_qn == 0 || !ops || !ops->run)
 		return;
 
 	if (ops->busy && ops->busy(ops->arg)) {
@@ -378,17 +380,33 @@ void x7_cmd_drain_states(void)
 {
 	if (!drain_ops || !drain_ops->run)
 		return;
+	/* quitting from inside the BIOS: there is no game yet to save, and a
+	 * load would go nowhere */
+	if (!game_started)
+		state_qn = 0;
 	while (state_qn &&
 	       !(drain_ops->busy && drain_ops->busy(drain_ops->arg)))
 		x7_cmd_poll_states(drain_ops);
 }
 
-/* main() calls this once its start is complete: the CPU is running, the
- * status files are out, and a queued state request is now safe to run. */
+/* main() calls this once its start is complete, and x7_reset_perform() once
+ * its reset is: the next pad_update() runs the queue. Only a flag: Execute()
+ * is not running here, and a LoadState() outside the frame loop leaves the
+ * game hanging (rcntFreezeLoaded is consumed by the first vsync). */
 void x7_cmd_game_started(void)
 {
 	game_started = 1;
-	x7_cmd_drain_states();
+}
+
+int x7_cmd_game_up(void)
+{
+	return game_started;
+}
+
+/* A Reset runs the BIOS again inside psxReset(): queue until it is over. */
+void x7_cmd_hold_states(void)
+{
+	game_started = 0;
 }
 
 /* Runs queued saves now. -1 when a required save did not land (a load

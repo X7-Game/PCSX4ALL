@@ -807,7 +807,7 @@ __asm__ __volatile__ (
 "la    $t8, %[x7_reset_pending]              \n"
 "lw    $t9, 0($t8)                           \n"
 "bnez  $t9, exit%=                           \n"
-"nop                                          \n"
+"sw    $v0, %[psxRegs_pc_off]($fp)            \n" // <BD> exit keeps the new pc
 "jal   %[psxBranchTest]                       \n"
 "sw    $v0, %[psxRegs_pc_off]($fp)            \n" // <BD> Use BD slot to store new psxRegs.pc val,
                                                   //  as psxBranchTest() might issue an exception.
@@ -988,7 +988,7 @@ __asm__ __volatile__ (
 "la    $t8, %[x7_reset_pending]              \n"
 "lw    $t9, 0($t8)                           \n"
 "bnez  $t9, exit%=                           \n"
-"nop                                          \n"
+"sw    $v0, %[psxRegs_pc_off]($fp)            \n" // <BD> exit keeps the new pc
 "jal   %[psxBranchTest]                       \n"
 "sw    $v0, %[psxRegs_pc_off]($fp)            \n" // <BD> Use BD slot to store new psxRegs.pc val,
                                                   //  as psxBranchTest() might issue an exception.
@@ -1165,7 +1165,7 @@ __asm__ __volatile__ (
 "la    $t8, %[x7_reset_pending]              \n"
 "lw    $t9, 0($t8)                           \n"
 "bnez  $t9, exit%=                           \n"
-"nop                                          \n"
+"sw    $v0, %[psxRegs_pc_off]($fp)            \n" // <BD> exit keeps the new pc
 "jal   %[psxBranchTest]                       \n"
 "sw    $v0, %[psxRegs_pc_off]($fp)            \n" // <BD> Store new psxRegs.pc val before calling C
 "branchtest_fastpath_retaddr%=:               \n" // Next 3 instructions shared with 'fastpath' code..
@@ -1396,7 +1396,7 @@ __asm__ __volatile__ (
 "la    $t8, %[x7_reset_pending]              \n"
 "lw    $t9, 0($t8)                           \n"
 "bnez  $t9, exit%=                           \n"
-"nop                                          \n"
+"sw    $v0, %[psxRegs_pc_off]($fp)            \n" // <BD> exit keeps the new pc
 "jal   %[psxBranchTest]                       \n"
 "sw    $v0, %[psxRegs_pc_off]($fp)            \n" // <BD> Store new psxRegs.pc val before calling C
 "branchtest_fastpath_retaddr%=:               \n" // Next 3 instructions shared with 'fastpath' code..

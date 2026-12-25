@@ -853,6 +853,11 @@ static uint_fast8_t external_menu = false; /* X7_EXTERNAL_MENU=1: FN is the fron
 
 static void enter_menu(void)
 {
+	/* not over the BIOS (boot, or a Reset): "Load state" in there calls
+	 * LoadState() itself, and psxExecuteBios() would then wait for ever */
+	if (!x7_cmd_game_up())
+		return;
+
 	//Sync and close any memcard files opened for writing
 	sioSyncMcds();
 
@@ -978,6 +983,9 @@ static void x7_reset_perform(void)
 		x7_reset_busy = 0;
 		return;
 	}
+	/* psxReset() runs the BIOS, which polls the pad: a load arriving
+	 * then must wait for the new game. The abort above holds nothing */
+	x7_cmd_hold_states();
 	pl_pause();
 	CDR_stop();			/* the CDDA stream */
 	SPU_clear_running();		/* SPU voices and mixing buffer */
@@ -1001,6 +1009,7 @@ static void x7_reset_perform(void)
 	if (analog != analog_at_start)
 		Config.AnalogMode = analog;
 	pl_resume();
+	x7_cmd_game_started();
 	x7_reset_busy = 0;
 }
 
