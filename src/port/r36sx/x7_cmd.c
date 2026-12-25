@@ -245,6 +245,13 @@ static int run_line(char *line, const struct x7_cmd_ops *ops)
 		}
 		return 0;
 	}
+	if ((args = match_cmd(line, "RESET"))) {
+		if (!*skip_blank(args) && ops->reset) {
+			ops->reset();
+			return 1;
+		}
+		return 0;
+	}
 	if ((args = match_cmd(line, "X7_OSD"))) {
 		int kind, percent;
 
@@ -367,6 +374,23 @@ void x7_cmd_drain_states(void)
 	while (state_qn &&
 	       !(drain_ops->busy && drain_ops->busy(drain_ops->arg)))
 		x7_cmd_poll_states(drain_ops);
+}
+
+void x7_cmd_drain_saves(void)
+{
+	if (!drain_ops || !drain_ops->run)
+		return;
+	while (state_qn) {
+		if (state_q[0].load ||
+		    (drain_ops->busy && drain_ops->busy(drain_ops->arg))) {
+			/* a load into the game that is about to restart, or a card
+			 * still writing: nothing safe to run here */
+			state_drop_first();
+			continue;
+		}
+		drain_ops->run(state_q[0].slot, 0, drain_ops->arg);
+		state_drop_first();
+	}
 }
 
 void x7_cmd_reset_states(void)

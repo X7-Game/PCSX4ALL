@@ -5,7 +5,7 @@
  * Command channel and status files for the X7 Game frontend.
  *
  * The emulator's stdin is a FIFO the frontend writes to. Commands are text
- * lines: SAVE_STATE_SLOT <n>, LOAD_STATE_SLOT <n>, MENU_TOGGLE and
+ * lines: SAVE_STATE_SLOT <n>, LOAD_STATE_SLOT <n>, MENU_TOGGLE, RESET and
  * CHEAT_SET <index> <0|1>. x7_cmd_poll() reads what has arrived without
  * blocking (call it once per frame) and hands complete lines to the
  * callbacks; unknown, malformed and over-long lines are dropped. A batch of
@@ -28,6 +28,8 @@ struct x7_cmd_ops {
 	void (*load_state)(int slot);
 	void (*menu_toggle)(void);
 	void (*cheat_set)(int index, int on);
+	/* RESET: restart the game in place, as the frontend's in-game menu asks */
+	void (*reset)(void);
 	/* X7_OSD <volume|brightness|battery> <percent>: the overlay x7-hwmon
 	 * asks for */
 	void (*osd)(int kind, int percent);
@@ -79,6 +81,12 @@ void x7_cmd_poll_states(const struct x7_cmd_state_ops *ops);
  * x7_cmd.c): the quit path calls it, so a request held back for a memory
  * card write is not silently lost on the way out. */
 void x7_cmd_drain_states(void);
+
+/* Runs queued saves now and throws away queued loads: when a game is
+ * reset in place a save the player asked for must still land, but an old
+ * state must not be loaded into the new game. The card is synced first.
+ * The queue is empty afterwards. */
+void x7_cmd_drain_saves(void);
 
 /* Throws away everything queued; enter_menu() leaves the queue alone. */
 void x7_cmd_reset_states(void);

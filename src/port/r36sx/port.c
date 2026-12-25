@@ -862,6 +862,16 @@ static void enter_menu(void)
 	write_status_files();
 }
 
+static void cmd_reset(void)
+{
+	//Sync and close any memcard files opened for writing, as enter_menu() does
+	sioSyncMcds();
+	// a queued save must still land; a queued load must not start the
+	// new game from an old state
+	x7_cmd_drain_saves();
+	psxReset();
+}
+
 static void cmd_menu_toggle(void)
 {
 	enter_menu();
@@ -880,6 +890,7 @@ static const struct x7_cmd_ops cmd_ops = {
 	.load_state = cmd_state_load,
 	.menu_toggle = cmd_menu_toggle,
 	.cheat_set = cmd_cheat_set,
+	.reset = cmd_reset,
 	.osd = cmd_osd,
 	.batch_end = cmd_batch_end,
 };
@@ -910,11 +921,19 @@ static void menu_cmd_toggle(void)
 	menu_leave = true;
 }
 
+/* RESET while our menu is up: reset the game and leave the menu */
+static void menu_reset(void)
+{
+	cmd_reset();
+	menu_leave = true;
+}
+
 static const struct x7_cmd_ops menu_cmd_ops = {
 	.save_state = menu_state_save,
 	.load_state = menu_state_load,
 	.menu_toggle = menu_cmd_toggle,
 	.cheat_set = cmd_cheat_set,
+	.reset = menu_reset,
 	.osd = cmd_osd,
 	.batch_end = cmd_batch_end,
 };
