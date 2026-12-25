@@ -1309,6 +1309,17 @@ void ClearWorkingState(void)
  spu.pS=(short *)spu.pSpuBuffer;                       // setup soundbuffer pointer
 }
 
+/* X7 Game: stop the voices of the game being reset. ClearWorkingState()
+ * only rewinds the mixing buffer; the channel-on flags keep old voices
+ * feeding it until the new game writes its SPU registers. */
+void CALLBACK SPUclear_running(void)
+{
+ ClearWorkingState();
+ spu.dwNewChannel = 0;
+ spu.dwChannelOn = 0;
+ spu.dwChannelDead = 0;
+}
+
 // SETUPSTREAMS: init most of the spu buffers
 static void SetupStreams(void)
 { 

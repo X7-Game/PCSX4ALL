@@ -967,11 +967,7 @@ static void intExecute(void) {
 
 static void intExecuteBlock(unsigned target_pc) {
 	branch2 = 0;
-	do {
-		if (x7_reset_pending)
-			return;
-		execI();
-	} while (psxRegs.pc != target_pc);
+		do { execI(); } while (psxRegs.pc != target_pc);
 }
 
 static void intClear(uint32_t Addr, uint32_t Size) {

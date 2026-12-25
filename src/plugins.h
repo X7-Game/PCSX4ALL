@@ -145,6 +145,7 @@ int  CALLBACK SPUplayCDDAchannel(short *, int);
 long CALLBACK SPUconfigure(void);
 long CALLBACK SPUfreeze(uint32_t, SPUFreeze_t *, uint32_t);
 void CALLBACK SPUasync(uint32_t, uint32_t);
+void CALLBACK SPUclear_running(void);
 
 #ifdef SPU_PCSXREARMED
 void CALLBACK SPUregisterCallback(void CALLBACK (*callback)(void));
@@ -181,6 +182,7 @@ long CALLBACK SPU_init(void);
 #define SPU_configure SPUconfigure
 #define SPU_freeze SPUfreeze
 #define SPU_async SPUasync
+#define SPU_clear_running SPUclear_running
 
 
 // PAD functions

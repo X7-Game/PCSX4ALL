@@ -45,10 +45,8 @@
 #include "r3000a.h"
 #include "plugins.h"
 #include "plugin_lib.h"
-#include "psxevents.h"
 #include "perfmon.h"
 #include "cheat.h"
-#include "cdrom.h"
 #include "cdrom_hacks.h"
 #include "sio.h"
 #include "x7_hw.h"
@@ -889,34 +887,80 @@ static void cmd_reset(void)
 	psxRegs.io_cycle_counter = 0;
 }
 
+/* the player's cheat toggles and the analog mode the game started with;
+ * a reset reloads the cheat file and the disc-ID hacks, which must not
+ * undo a choice made in this session */
+static int *cheat_was;
+static int cheat_was_n;
+static int analog_at_start;
+
+static void cheats_remember(void)
+{
+	const cheat_t *ch = cheat_get();
+	int i;
+
+	free(cheat_was);
+	cheat_was = NULL;
+	cheat_was_n = ch ? ch->num_entries : 0;
+	if (cheat_was_n)
+		cheat_was = malloc((size_t)cheat_was_n * sizeof(int));
+	for (i = 0; i < cheat_was_n; i++) {
+		if (!cheat_was)
+			break;
+		cheat_was[i] = ch->entries[i].user_enabled;
+	}
+}
+
+static void cheats_restore(void)
+{
+	const cheat_t *ch = cheat_get();
+	int i;
+
+	if (ch)
+		for (i = 0; i < cheat_was_n && i < ch->num_entries; i++)
+			if (cheat_was[i] != ch->entries[i].user_enabled &&
+			    x7_cmd_cheat_switchable(ch->entries[i].user_enabled))
+				cheat_toggle(i);
+	free(cheat_was);
+	cheat_was = NULL;
+	/* the FN menu reads this file: it must show the same toggles again */
+	write_status_files();
+}
+
 /* The safe point: Execute() has unwound its loop, so no interpreter or
- * recompiled block is on the stack. Stop the audio (CDDA and any SPU
- * voices still playing from the old game), sync the cards and drain a
- * queued save (a queued load was already dropped), then restart exactly
- * as a cold start does: psxReset() and, with a real BIOS, LoadCdrom(). */
+ * recompiled block is on the stack. Stop CDDA and clear the SPU's working
+ * state and voices (pl_pause() alone only stops the perf monitor), sync
+ * the cards and drain a queued save (a queued load was already dropped).
+ * Then restart as a cold start does: check the BIOS, psxReset() and,
+ * with a disc loaded, LoadCdrom() and the cheat file. */
 static void x7_reset_perform(void)
 {
+	const char *iso = GetIsoFile();	/* main()'s cdrfilename is local */
+	int analog = Config.AnalogMode;
+
 	x7_reset_busy = 1;
 	pl_pause();
-	CDR_stop();		/* stop the CDDA stream */
-	SPU_async(psxRegs.cycle, 0);	/* flush what the SPU still has */
+	CDR_stop();			/* the CDDA stream */
+	SPU_clear_running();		/* SPU voices and mixing buffer */
 	sioSyncMcds();
 	x7_cmd_drain_saves();
+	if (iso && iso[0] != '\0')
+		check_spec_bios();	/* before psxReset(), as at startup */
+	cheats_remember();
 	psxReset();
 	x7_reset_pending = 0;	/* cleared only once the reset is done */
-	/* cdrfilename is main()'s local; the plugin holds the same name */
-	{
-		const char *iso = GetIsoFile();
 	if (iso && iso[0] != '\0') {
-		check_spec_bios();
-		if (LoadCdrom() == -1) {
+		if (LoadCdrom() == -1)
 			printf("Reset: could not reload the disc image.\n");
-		} else {
+		else {
 			cheat_load();
+			cheats_restore();
 		}
 	}
-	}
 	CheckforCDROMid_applyhacks();
+	/* a disc hack may set the analog mode, but not over the player's choice */
+	if (analog != analog_at_start)
+		Config.AnalogMode = analog;
 	pl_resume();
 	x7_reset_busy = 0;
 }
@@ -1725,6 +1769,7 @@ int main (int argc, char **argv)
 	}
 
 	CheckforCDROMid_applyhacks();
+	analog_at_start = Config.AnalogMode;
 
 	/* the frontend reads these from now on (not a benchmark's: no game was
 	 * started from the frontend) */
