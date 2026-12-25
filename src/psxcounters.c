@@ -561,6 +561,13 @@ void psxRcntInitFromFreeze(void)
 	rcntFreezeLoaded = true;
 }
 
+/* After a state was loaded outside of the CPU loop: the next vsync is a whole
+ * one. */
+void psxRcntLoadedOutside(void)
+{
+	rcntFreezeLoaded = false;
+}
+
 /******************************************************************************/
 // Called before psxRegs.cycle is adjusted back to zero
 //  by PSXINT_RESET_CYCLE_VAL event in psxevents.cpp

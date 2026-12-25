@@ -51,6 +51,7 @@ uint32_t psxRcntRmode(uint32_t index);
 uint32_t psxRcntRtarget(uint32_t index);
 
 int psxRcntFreeze(void* f, enum FreezeMode mode);
+void psxRcntLoadedOutside(void);
 void psxRcntInitFromFreeze(void);
 
 void psxRcntAdjustTimestamps(const uint32_t prev_cycle_val);

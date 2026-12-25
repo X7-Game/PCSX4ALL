@@ -43,6 +43,8 @@
 
 #include "port.h"
 #include "r3000a.h"
+#include "psxbios.h"
+#include "psxcounters.h"
 #include "plugins.h"
 #include "plugin_lib.h"
 #include "perfmon.h"
@@ -103,6 +105,10 @@ int SCREEN_WIDTH = 320, SCREEN_HEIGHT = 240;
 static uint_fast8_t pcsx4all_initted = false;
 static uint_fast8_t emu_running = false;
 static uint_fast8_t hle_forced = false;  /* HLE only because no BIOS was found */
+/* The player's own choice while a state goes on with the other BIOS, see
+ * load_with_its_bios(); -1: the one in use is the player's */
+static int hle_own = -1;
+static int bios_slot = -1;		/* the state waiting for that */
 void config_load();
 void config_save();
 void update_window_size(int w, int h, uint_fast8_t ntsc_fix);
@@ -563,7 +569,7 @@ void config_save()
 		   "AnalogDigital %d\n",
 		   CONFIG_VERSION, Config.Xa, Config.Mdec, Config.PsxAuto, Config.Cdda,
 		   /* HLE only because no BIOS was there: keep the user's choice */
-		   hle_forced ? 0 : Config.HLE,
+		   hle_forced ? 0 : hle_own >= 0 ? hle_own : Config.HLE,
 		   Config.SlowBoot, Config.AnalogArrow, Config.AnalogMode,
 		   Config.RCntFix, Config.VSyncWA, Config.Cpu, Config.PsxType,
 		   Config.McdSlot1, Config.McdSlot2, Config.SpuIrq, Config.SyncAudio,
@@ -621,14 +627,25 @@ static int state_name(char *out, size_t size, int slot)
 	return 0;
 }
 
-// Returns 0: success, -1: failure
+// Returns 0: success, 1: load_with_its_bios() will do it, -1: failure
 int state_load(int slot)
 {
 	char savename[512];
+	uint_fast8_t hle;
 
 	if (state_name(savename, sizeof(savename), slot) != 0)
 		return -1;
 	if (FileExists(savename)) {
+		/* saved with the other kind of BIOS: that needs another CPU
+		 * loop, so leave this one first */
+		if (bios_slot < 0 &&
+		    CheckState(savename, &hle, false, NULL) == CHECKSTATE_SUCCESS &&
+		    !hle != !Config.HLE) {
+			bios_slot = slot;
+			x7_reset_pending = 1;
+			psxRegs.io_cycle_counter = 0;
+			return 1;
+		}
 		return LoadState(savename);
 	}
 
@@ -721,7 +738,13 @@ static int run_state(int slot, int load, void *arg)
 	emu_running = false;
 	pl_pause();
 	if (load) {
-		ok = state_load(slot) == 0;
+		ok = state_load(slot);
+		if (ok == 1) {	/* not yet: it comes back here for that */
+			emu_running = true;
+			pl_resume();
+			return 0;
+		}
+		ok = ok == 0;
 		if (!ok)
 			printf("No save state in slot %d.\n", slot);
 	} else {
@@ -960,6 +983,29 @@ static void cheats_restore(void)
 		x7_cmd_write_last(last);
 }
 
+/* The state in bios_slot was saved with the built-in BIOS, and a real one is in
+ * use now, or the other way round. The BIOS keeps its handlers and tables in
+ * the game's memory, so the game goes on with the one it was saved with: a real
+ * one is in the state itself, the built-in one needs no file. The next Reset or
+ * start takes the player's choice again. */
+static void load_with_its_bios(void)
+{
+	x7_reset_pending = 0;
+	if (hle_own < 0)
+		hle_own = Config.HLE;
+	Config.HLE = !Config.HLE;
+	if (Config.HLE == hle_own)
+		hle_own = -1;
+	printf("Saved with the %s BIOS: going on with that one.\n",
+	       Config.HLE ? "built-in" : "real");
+	psxBiosInit();
+	if (run_state(bios_slot, 1, NULL) == 0)
+		psxRcntLoadedOutside();
+	else
+		cmd_reset();	/* a broken file: start the game anew */
+	bios_slot = -1;
+}
+
 /* The safe point: Execute() has unwound its loop, so no interpreter or
  * recompiled block is on the stack. Sync the cards and drain a queued save
  * first (a queued load was already dropped): if the save did not land,
@@ -972,6 +1018,10 @@ static void x7_reset_perform(void)
 	const char *iso = GetIsoFile();	/* main()'s cdrfilename is local */
 	int analog = Config.AnalogMode;
 
+	if (bios_slot >= 0) {
+		load_with_its_bios();
+		return;
+	}
 	x7_reset_busy = 1;
 	sioSyncMcds();
 	if (x7_cmd_drain_saves() != 0) {
@@ -992,6 +1042,10 @@ static void x7_reset_perform(void)
 	if (iso && iso[0] != '\0')
 		check_spec_bios();	/* before psxReset(), as at startup */
 	cheats_remember();
+	if (hle_own >= 0) {
+		Config.HLE = hle_own;
+		hle_own = -1;
+	}
 	psxReset();
 	x7_reset_pending = 0;	/* cleared only once the reset is done */
 	if (iso && iso[0] != '\0') {
