@@ -64,7 +64,7 @@ void x7_cmd_feed(const char *data, size_t len, const struct x7_cmd_ops *ops);
  * spent stopped does not count: it is measured in polls, one per frame). */
 struct x7_cmd_state_ops {
 	int (*busy)(void *arg);		/* nonzero: not safe yet */
-	void (*run)(int slot, int load, void *arg);
+	int (*run)(int slot, int load, void *arg);	/* 0 ok, -1 failed */
 	void *arg;
 };
 
@@ -86,7 +86,7 @@ void x7_cmd_drain_states(void);
  * reset in place a save the player asked for must still land, but an old
  * state must not be loaded into the new game. The card is synced first.
  * The queue is empty afterwards. */
-void x7_cmd_drain_saves(void);
+int x7_cmd_drain_saves(void);	/* -1: a queued save did not land */
 
 /* Throws away everything queued; enter_menu() leaves the queue alone. */
 void x7_cmd_reset_states(void);

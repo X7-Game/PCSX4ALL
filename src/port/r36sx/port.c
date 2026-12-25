@@ -711,7 +711,7 @@ static void write_status_files(void)
 /* a save or load the frontend asked for: state_save() and state_load()
  * expect the game to be paused the way the menu pauses it. LoadState() then
  * makes psxcounters.c skip the rest of the frame (see EmuUpdate() there). */
-static void run_state(int slot, int load, void *arg)
+static int run_state(int slot, int load, void *arg)
 {
 	char result[32];
 	int ok;
@@ -736,6 +736,7 @@ static void run_state(int slot, int load, void *arg)
 	snprintf(result, sizeof(result), "%s %d %s", load ? "load" : "save",
 		 slot, ok ? "ok" : "fail");
 	x7_cmd_write_last(result);
+	return ok ? 0 : -1;
 }
 
 static int state_busy(void *arg)
@@ -928,22 +929,31 @@ static void cheats_restore(void)
 }
 
 /* The safe point: Execute() has unwound its loop, so no interpreter or
- * recompiled block is on the stack. Stop CDDA and clear the SPU's working
- * state and voices (pl_pause() alone only stops the perf monitor), sync
- * the cards and drain a queued save (a queued load was already dropped).
- * Then restart as a cold start does: check the BIOS, psxReset() and,
- * with a disc loaded, LoadCdrom() and the cheat file. */
+ * recompiled block is on the stack. Sync the cards and drain a queued save
+ * first (a queued load was already dropped): if the save did not land,
+ * nothing is changed - the live game keeps its audio and goes on. Only
+ * once it is safe to reset, stop CDDA and clear the SPU's voices (pl_pause
+ * alone only stops the perf monitor). Then restart as a cold start does:
+ * check the BIOS, psxReset() and, with a disc loaded, LoadCdrom(). */
 static void x7_reset_perform(void)
 {
 	const char *iso = GetIsoFile();	/* main()'s cdrfilename is local */
 	int analog = Config.AnalogMode;
 
 	x7_reset_busy = 1;
+	sioSyncMcds();
+	if (x7_cmd_drain_saves() != 0) {
+		/* the progress the player asked to save did not land: keep the
+		 * live game rather than reset over it, and say why. run_state()
+		 * already wrote the real last=save <slot> fail line. */
+		fprintf(stderr, "x7: reset cancelled: a queued save failed\n");
+		x7_reset_pending = 0;
+		x7_reset_busy = 0;
+		return;
+	}
 	pl_pause();
 	CDR_stop();			/* the CDDA stream */
 	SPU_clear_running();		/* SPU voices and mixing buffer */
-	sioSyncMcds();
-	x7_cmd_drain_saves();
 	if (iso && iso[0] != '\0')
 		check_spec_bios();	/* before psxReset(), as at startup */
 	cheats_remember();

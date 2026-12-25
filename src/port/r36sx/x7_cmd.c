@@ -376,21 +376,33 @@ void x7_cmd_drain_states(void)
 		x7_cmd_poll_states(drain_ops);
 }
 
-void x7_cmd_drain_saves(void)
+/* Runs queued saves now. -1 when a required save did not land (a load
+ * into the new game is dropped on purpose, a card still writing means
+ * the save could not be done). The queue is empty either way. */
+int x7_cmd_drain_saves(void)
 {
-	if (!drain_ops || !drain_ops->run)
-		return;
+	int failed = 0;
+
+	/* no save was ever queued: nothing to do, not a failure */
+	if (!drain_ops || !drain_ops->run || !state_qn)
+		return 0;
 	while (state_qn) {
-		if (state_q[0].load ||
-		    (drain_ops->busy && drain_ops->busy(drain_ops->arg))) {
-			/* a load into the game that is about to restart, or a card
-			 * still writing: nothing safe to run here */
+		if (state_q[0].load) {
+			/* a load into the game about to restart: dropped on purpose */
 			state_drop_first();
 			continue;
 		}
-		drain_ops->run(state_q[0].slot, 0, drain_ops->arg);
+		if (drain_ops->busy && drain_ops->busy(drain_ops->arg)) {
+			failed = -1;	/* a card still writing: the save did not land */
+			state_drop_first();
+			continue;
+		}
+		if (drain_ops->run(state_q[0].slot, 0,
+				   drain_ops->arg) != 0)
+			failed = -1;
 		state_drop_first();
 	}
+	return failed;
 }
 
 void x7_cmd_reset_states(void)
