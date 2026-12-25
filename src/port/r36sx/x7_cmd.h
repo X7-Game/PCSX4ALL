@@ -114,6 +114,8 @@ int x7_cmd_state_pattern(char *out, size_t size, const char *dir,
  * out (the others are still written). */
 int x7_cmd_write_info(const char *path, const char *emu,
 		      const char *state_pattern, const char *cheats);
+/* Overwrite the last= line with this save/load result. */
+void x7_cmd_write_last(const char *result);
 
 /* Fills entry index; returns 0 with *on (0/1) and *desc set, 1 to leave
  * that index out of the list (gaps are fine), or -1 at the end. Tabs and

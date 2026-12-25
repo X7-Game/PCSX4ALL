@@ -448,26 +448,61 @@ int x7_cmd_state_pattern(char *out, size_t size, const char *dir,
 	return 0;
 }
 
-int x7_cmd_write_info(const char *path, const char *emu,
-		      const char *state_pattern, const char *cheats)
+/* The fields of the last write, so a save/load result can be added later
+ * without dropping the emu/state/cheats lines. */
+static char info_path[1024], info_emu[256], info_state[512];
+static char info_cheats[512], info_last[32];
+static int info_ready;
+
+static int write_info_file(void)
 {
 	char tmp[512];
 	FILE *f;
 
-	f = x7_atomic_open(path, tmp, sizeof(tmp));
+	f = x7_atomic_open(info_path, tmp, sizeof(tmp));
 	if (!f)
 		return -1;
 	/* One line per field. A field with a newline in it (only a path can
 	 * have one) would split its line, so that line is left out instead:
 	 * the frontend then reads no state pattern or no cheat file, but the
 	 * other line still arrives. */
-	if (emu && !strchr(emu, '\n'))
-		fprintf(f, "emu=%s\n", emu);
-	if (state_pattern && !strchr(state_pattern, '\n'))
-		fprintf(f, "state=%s\n", state_pattern);
-	if (cheats && !strchr(cheats, '\n'))
-		fprintf(f, "cheats=%s\n", cheats);
-	return x7_atomic_finish(f, tmp, path);
+	if (info_emu[0])
+		fprintf(f, "emu=%s\n", info_emu);
+	if (info_state[0])
+		fprintf(f, "state=%s\n", info_state);
+	if (info_cheats[0])
+		fprintf(f, "cheats=%s\n", info_cheats);
+	if (info_last[0])
+		fprintf(f, "last=%s\n", info_last);
+	return x7_atomic_finish(f, tmp, info_path);
+}
+
+int x7_cmd_write_info(const char *path, const char *emu,
+		      const char *state_pattern, const char *cheats)
+{
+	snprintf(info_path, sizeof(info_path), "%s", path ? path : "");
+	/* a newline in a field would split its line: leave that line out */
+	snprintf(info_emu, sizeof(info_emu), "%s",
+		 emu && !strchr(emu, '\n') ? emu : "");
+	snprintf(info_state, sizeof(info_state), "%s",
+		 state_pattern && !strchr(state_pattern, '\n') ?
+		 state_pattern : "");
+	snprintf(info_cheats, sizeof(info_cheats), "%s",
+		 cheats && !strchr(cheats, '\n') ? cheats : "");
+	info_last[0] = '\0';
+	info_ready = 1;
+	return write_info_file();
+}
+
+/* The result of SAVE_STATE_SLOT / LOAD_STATE_SLOT ("save 99 ok", ...), in
+ * the same file RetroArch reports it in, overwriting the old line. The
+ * frontend at POWER waits for this instead of guessing from the file. */
+void x7_cmd_write_last(const char *result)
+{
+	if (!info_ready)
+		return;
+	snprintf(info_last, sizeof(info_last), "%s", result ? result : "");
+	write_info_file();
 }
 
 /* One description, with the separators of the line format turned into

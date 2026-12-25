@@ -713,18 +713,29 @@ static void write_status_files(void)
  * makes psxcounters.c skip the rest of the frame (see EmuUpdate() there). */
 static void run_state(int slot, int load, void *arg)
 {
+	char result[32];
+	int ok;
+
 	(void)arg;
 	sioSyncMcds();
 	emu_running = false;
 	pl_pause();
 	if (load) {
-		if (state_load(slot) < 0)
+		ok = state_load(slot) == 0;
+		if (!ok)
 			printf("No save state in slot %d.\n", slot);
-	} else if (state_save(slot) < 0) {
-		printf("Save state to slot %d failed.\n", slot);
+	} else {
+		ok = state_save(slot) == 0;
+		if (!ok)
+			printf("Save state to slot %d failed.\n", slot);
 	}
 	emu_running = true;
 	pl_resume();
+	/* the frontend at POWER reads this line: without it it waits for the
+	 * state file to change and can give up before the save is done */
+	snprintf(result, sizeof(result), "%s %d %s", load ? "load" : "save",
+		 slot, ok ? "ok" : "fail");
+	x7_cmd_write_last(result);
 }
 
 static int state_busy(void *arg)
