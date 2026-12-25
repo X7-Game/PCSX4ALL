@@ -333,48 +333,42 @@ static void buopen(int mcd, char *ptr, uint8_t cfg)
 		break;
 	}
 	if (a1 & 0x200 && v0 == -1) { /* FCREAT */
-		fptr = ptr;
-		for (i=1; i<16; i++) {
-			int j, xord, nblk = a1 >> 16;
-			char *pptr, *fptr2;
-
-			fptr += 128;
-			if ((*fptr & 0xF0) != 0xa0) continue;
-
-			FDesc[1 + mcd].mcfile = i;
-			fptr[0] = 0x51;
-			fptr[4] = 0x00;
-			fptr[5] = 0x20 * nblk;
-			fptr[6] = 0x00;
-			fptr[7] = 0x00;
-			strcpy(fptr+0xa, FDesc[1 + mcd].name);
-			pptr = fptr2 = fptr;
-			for(j=2; j<=nblk; j++) {
-				int k;
-				for(i++; i<16; i++) {
-					fptr2 += 128;
-
-					memset(fptr2, 0, 128);
-					fptr2[0] = j < nblk ? 0x52 : 0x53;
-					pptr[8] = i - 1;
-					pptr[9] = 0;
-					for (k=0, xord=0; k<127; k++) xord^= pptr[k];
-					pptr[127] = xord;
-					pptr = fptr2;
-					break;
-				}
-				/* shouldn't this return ENOSPC if i == 16? */
-			}
-			pptr[8] = pptr[9] = 0xff;
-			for (j=0, xord=0; j<127; j++) xord^= pptr[j];
-			pptr[127] = xord;
-			v0 = 1 + mcd;
-			/* just go ahead and resave them all */
-			enum MemcardNum mcd_num = (cfg == 0) ? MCD1 : MCD2;
-			sioMcdWrite(mcd_num, ptr, 128, 128 * 15);
-			break;
+		/* The file takes nblk consecutive free directory frames: buread()
+		 * and buwrite() address it as one run from its first block. Frames
+		 * in use are never taken: when no run is long enough, the card is
+		 * full and open() fails. */
+		int nblk = a1 >> 16, first = 0, run = 0, j, k;
+		if (nblk < 1) nblk = 1;
+		for (i = 1; i < 16 && run < nblk; i++) {
+			if ((ptr[128 * i] & 0xF0) != 0xa0) { run = 0; continue; }
+			if (run++ == 0) first = i;
 		}
-		/* shouldn't this return ENOSPC if i == 16? */
+		if (run < nblk) return;
+		for (j = 0; j < nblk; j++) {
+			char *f = ptr + 128 * (first + j);
+			uint8_t xord = 0;
+			memset(f, 0, 128);
+			if (j == 0) {
+				uint32_t size = 0x2000 * nblk;
+				f[0] = 0x51;
+				f[4] = size; f[5] = size >> 8; f[6] = size >> 16; f[7] = size >> 24;
+				strncpy(f + 0xa, FDesc[1 + mcd].name, 20);
+			} else
+				f[0] = j < nblk - 1 ? 0x52 : 0x53;
+			if (j < nblk - 1) {
+				f[8] = first + j; /* next block, counted from 0 */
+				f[9] = 0;
+			} else
+				f[8] = f[9] = 0xff;
+			for (k = 0; k < 127; k++) xord ^= f[k];
+			f[127] = xord;
+		}
+		FDesc[1 + mcd].mcfile = first;
+		v0 = 1 + mcd;
+		/* the frames were changed in place: only the file is written
+		 * (a non-NULL source would be copied over the directory one frame
+		 * down, which made Crash Team Racing call a fresh card full) */
+		sioMcdWrite((cfg == 0) ? MCD1 : MCD2, NULL, 128, 128 * 15);
 	}
 }
 
@@ -456,20 +450,29 @@ static void buopen(int mcd, char *ptr, uint8_t cfg)
 	} \
 }
 
-#define budelete(mcd) { \
-	enum MemcardNum mcd_num = (mcd == 1) ? MCD1 : MCD2; \
-	char *mcd_data = sioMcdDataPtr(mcd_num); \
-	int i; \
-	for (i=1; i<16; i++) { \
-		char *ptr = mcd_data + 128 * i; \
-		if ((*ptr & 0xF0) != 0x50) continue; \
-		if (strcmp(Ra0+5, ptr+0xa)) continue; \
-		*ptr = (*ptr & 0xf) | 0xA0; \
-		sioMcdWrite(mcd_num, NULL, 128 * i, 1); \
-		/*printf("delete %s\n", ptr+0xa);*/ \
-		v0 = 1; \
-		break; \
-	} \
+/* Frees every block of the file: its first frame says which one is next */
+static void budelete(int mcd)
+{
+	enum MemcardNum mcd_num = (mcd == 1) ? MCD1 : MCD2;
+	char *mcd_data = sioMcdDataPtr(mcd_num);
+	int i, j;
+
+	for (i=1; i<16; i++) {
+		char *ptr = mcd_data + 128 * i;
+		if ((*ptr & 0xF0) != 0x50) continue;
+		if (strcmp(Ra0+5, ptr+0xa)) continue;
+		v0 = 1;
+		for (;;) {
+			uint8_t next = ptr[8], xord = 0;
+			*ptr = (*ptr & 0xf) | 0xA0;
+			for (j=0; j<127; j++) xord ^= ptr[j];
+			ptr[127] = xord;
+			sioMcdWrite(mcd_num, NULL, ptr - mcd_data, 128);
+			if (next >= 15) return;		/* 0xff: the last one */
+			ptr = mcd_data + 128 * (next + 1);
+			if (*ptr != 0x52 && *ptr != 0x53) return;
+		}
+	}
 }
 
 

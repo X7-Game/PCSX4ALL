@@ -711,6 +711,39 @@ error:
 	return -1;
 }
 
+/* Up to v0.5.0-rc2 the built-in BIOS copied the card's header over all 15
+ * directory entries as soon as a game made a save file. Such a card looks full
+ * to every game from then on, and the names of its saves are gone. Free the
+ * entries again, so that games can save on it. */
+static void RepairMcdDirectory(enum MemcardNum mcd_num)
+{
+	char *data = mc.data;
+	FILE *f;
+	int i;
+
+	if (data[0] != 'M' || data[1] != 'C')
+		return;
+	for (i = 1; i < 16; i++)
+		if (memcmp(data + 128 * i, data, 128))
+			return;
+
+	for (i = 1; i < 16; i++) {
+		char *entry = data + 128 * i;
+		memset(entry, 0, 128);
+		entry[0] = entry[127] = 0xa0;
+		entry[8] = entry[9] = 0xff;
+	}
+	printf("The directory of memory card %d was overwritten, it is empty again.\n", mcd_num+1);
+
+	if ((f = fopen(mc.filename, "r+b")) == NULL)
+		return;
+	if (fseek(f, 128, SEEK_SET) == 0 && fwrite(data + 128, 1, 128 * 15, f) == 128 * 15) {
+		fflush(f);
+		fsync(fileno(f));
+	}
+	fclose(f);
+}
+
 // If filename ptr is NULL, memcard will be disabled
 int LoadMcd(enum MemcardNum mcd_num, char* filename)
 {
@@ -808,6 +841,7 @@ int LoadMcd(enum MemcardNum mcd_num, char* filename)
 		fclose(f);
 	}
 
+	RepairMcdDirectory(mcd_num);
 	return 0;
 
 error:
